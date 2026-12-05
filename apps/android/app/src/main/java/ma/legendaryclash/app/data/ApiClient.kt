@@ -8,25 +8,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.net.CookieManager as JavaCookieManager
-import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 
 class ApiException(val statusCode: Int, message: String) : Exception(message)
 
 class ApiClient(baseUrl: String) {
     private val base = baseUrl.trimEnd('/')
-    private val cookieManager = JavaCookieManager().apply { setPolicy(java.net.CookiePolicy.ACCEPT_ALL) }
+    private val cookieStore = ConcurrentHashMap<String, Cookie>()
     private val client = OkHttpClient.Builder()
         .cookieJar(object : CookieJar {
             override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<Cookie>) {
-                cookies.forEach { cookie -> cookieManager.cookieStore.add(URI.create(url.toString()), cookie) }
+                cookies.forEach { cookie -> cookieStore[cookie.name] = cookie }
             }
-            override fun loadForRequest(url: okhttp3.HttpUrl): List<Cookie> =
-                cookieManager.cookieStore.get(URI.create(url.toString())).orEmpty()
+            override fun loadForRequest(url: okhttp3.HttpUrl): List<Cookie> = cookieStore.values.toList()
         })
         .build()
 
-    private fun csrf(): String = cookieManager.cookieStore.cookies.firstOrNull { it.name == "lc_csrf" }?.value.orEmpty()
+    private fun csrf(): String = cookieStore["lc_csrf"]?.value.orEmpty()
 
     fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject? {
         val builder = Request.Builder().url("$base/api/v1$path")
