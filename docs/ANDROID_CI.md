@@ -5,8 +5,8 @@ Workflow: `.github/workflows/android.yml`.
 - يعمل على push إلى `main` أو `arena/**` عند تغيير ملفات Android، ويمكن تشغيله يدويًا من Actions.
 - يثبّت Temurin JDK 17 وGradle 8.13، ويستخدم Android SDK المثبت مسبقًا على runner، ثم ينفّذ `gradle --no-daemon assembleRelease`.
 - يفحص التوقيع الفعلي بـ`apksigner verify --verbose --print-certs`.
-- يرفع artifact باسم `legendary-clash-release-apk` يحتوي `legendary-clash-release.apk` لمدة 14 يومًا.
-- يفشل مبكرًا إذا كانت أسرار التوقيع أو عنوان API غير مضبوطة؛ لا يرفع APK غير موقّق.
+- يرفع artifact باسم `legendary-clash-release-apk` يحتوي `legendary-clash-release.apk` لمدة 14 يومًا عند اكتمال إعداد الإنتاج.
+- إذا كانت أسرار التوقيع أو عنوان API ناقصة، يبني APK تحقق قابلًا للتثبيت بمفتاح CI مؤقت ويرفعه باسم `legendary-clash-verification-apk` مع تحذير. هذا المسار للتحقق من البناء فقط وليس إصدارًا عامًا ولا يتصل بـAPI حقيقي.
 
 ## إعدادات المستودع
 
@@ -49,4 +49,4 @@ gradle assembleRelease \
 
 ## التحقق المحلي
 
-لم تُنفّذ ترجمة Android داخل بيئة Agent لغياب JDK وAndroid SDK. لذلك لا يُدّعى أن APK بُني أو اختُبر هنا. بعد إضافة الإعدادات، شغّل workflow من GitHub ونزّل artifact، ثم ثبّته على جهاز حقيقي للتحقق من تسجيل الدخول واتصال Worker.
+لم تُنفّذ ترجمة Android محليًا داخل بيئة Agent لغياب JDK وAndroid SDK. يتحقق workflow من البناء والتوقيع على runner. بعد إضافة إعدادات الإنتاج، شغّل workflow ونزّل artifact المناسب، ثم ثبّته على جهاز حقيقي للتحقق من تسجيل الدخول واتصال Worker.

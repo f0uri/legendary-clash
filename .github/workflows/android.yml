@@ -26,7 +26,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Validate release configuration
+      - name: Select signing mode
+        id: signing
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -34,31 +35,56 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           LEGENDARY_API_BASE_URL: ${{ vars.ANDROID_API_BASE_URL }}
         run: |
-          test -n "$RELEASE_KEYSTORE_BASE64" || { echo "Missing ANDROID_KEYSTORE_BASE64 secret"; exit 1; }
-          test -n "$RELEASE_STORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD secret"; exit 1; }
-          test -n "$RELEASE_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS secret"; exit 1; }
-          test -n "$RELEASE_KEY_PASSWORD" || { echo "Missing ANDROID_KEY_PASSWORD secret"; exit 1; }
-          test -n "$LEGENDARY_API_BASE_URL" || { echo "Missing ANDROID_API_BASE_URL repository variable"; exit 1; }
-          case "$LEGENDARY_API_BASE_URL" in https://*) ;; *) echo "ANDROID_API_BASE_URL must use HTTPS"; exit 1 ;; esac
-          case "$LEGENDARY_API_BASE_URL" in *\"*) echo "ANDROID_API_BASE_URL contains an invalid character"; exit 1 ;; esac
-      - name: Decode release keystore
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ] && [ -n "$LEGENDARY_API_BASE_URL" ]; then
+            case "$LEGENDARY_API_BASE_URL" in https://*) ;; *) echo "::error::ANDROID_API_BASE_URL must use HTTPS"; exit 1 ;; esac
+            case "$LEGENDARY_API_BASE_URL" in *\"*) echo "::error::ANDROID_API_BASE_URL contains an invalid character"; exit 1 ;; esac
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Production Android signing/API configuration is incomplete; building an installable verification APK with an ephemeral CI key."
+            echo "mode=verification" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare signing keystore
         env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          install -m 600 /dev/null "$RUNNER_TEMP/legendary-release.jks"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/legendary-release.jks"
+          KEYSTORE="$RUNNER_TEMP/legendary-release.jks"
+          install -m 600 /dev/null "$KEYSTORE"
+          if [ "$SIGNING_MODE" = "release" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          else
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE" -alias legendary-ci \
+              -keyalg RSA -keysize 2048 -validity 1 \
+              -storepass legendary-ci-only -keypass legendary-ci-only \
+              -dname "CN=Legendary Clash CI, OU=Verification, O=Legendary Clash, L=Marrakesh, C=MA"
+          fi
       - name: Assemble signed release APK
         working-directory: apps/android
         env:
-          ORG_GRADLE_PROJECT_releaseStoreFile: ${{ runner.temp }}/legendary-release.jks
-          ORG_GRADLE_PROJECT_releaseStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ORG_GRADLE_PROJECT_releaseKeyAlias: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ORG_GRADLE_PROJECT_releaseKeyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ORG_GRADLE_PROJECT_legendaryApiBaseUrl: ${{ vars.ANDROID_API_BASE_URL }}
-        run: gradle --no-daemon assembleRelease
-      - name: Verify APK signature
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          LEGENDARY_API_BASE_URL: ${{ vars.ANDROID_API_BASE_URL }}
         run: |
-          APK="$RUNNER_TEMP/legendary-clash-release.apk"
+          export ORG_GRADLE_PROJECT_releaseStoreFile="$RUNNER_TEMP/legendary-release.jks"
+          if [ "$SIGNING_MODE" = "release" ]; then
+            export ORG_GRADLE_PROJECT_releaseStorePassword="$RELEASE_STORE_PASSWORD"
+            export ORG_GRADLE_PROJECT_releaseKeyAlias="$RELEASE_KEY_ALIAS"
+            export ORG_GRADLE_PROJECT_releaseKeyPassword="$RELEASE_KEY_PASSWORD"
+            export ORG_GRADLE_PROJECT_legendaryApiBaseUrl="$LEGENDARY_API_BASE_URL"
+          else
+            export ORG_GRADLE_PROJECT_releaseStorePassword="legendary-ci-only"
+            export ORG_GRADLE_PROJECT_releaseKeyAlias="legendary-ci"
+            export ORG_GRADLE_PROJECT_releaseKeyPassword="legendary-ci-only"
+            export ORG_GRADLE_PROJECT_legendaryApiBaseUrl="https://api.example.com"
+          fi
+          gradle --no-daemon assembleRelease
+      - name: Verify APK signature
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          APK="$RUNNER_TEMP/legendary-clash-$SIGNING_MODE.apk"
           cp apps/android/app/build/outputs/apk/release/app-release.apk "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           test -n "$APKSIGNER"
@@ -67,7 +93,7 @@ jobs:
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: legendary-clash-release-apk
-          path: ${{ runner.temp }}/legendary-clash-release.apk
+          name: legendary-clash-${{ steps.signing.outputs.mode }}-apk
+          path: ${{ runner.temp }}/legendary-clash-${{ steps.signing.outputs.mode }}.apk
           if-no-files-found: error
           retention-days: 14
