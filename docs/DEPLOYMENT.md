@@ -30,4 +30,4 @@ Workflow يتحقق من الأنواع والاختبارات والبناء و
 
 مشروع Kotlin/Jetpack Compose موجود في `apps/android`. يحتاج البناء إلى JDK 17 وAndroid SDK على جهاز المالك. عنوان API يُضبط عبر Gradle property `legendaryApiBaseUrl` أو متغير المستودع `ANDROID_API_BASE_URL` في CI.
 
-Workflow `.github/workflows/android.yml` يثبّت Java وGradle وAndroid SDK، يفك keystore مؤقتًا، يشغّل `gradle assembleRelease`، يفحص التوقيع عبر `apksigner`، ثم يرفع `legendary-clash-release-apk`. أسرار التوقيع وإعداداته موثقة في [Android CI](ANDROID_CI.md) ولا تُحفظ في المستودع.
+Workflow `.github/workflows/android.yml` يثبّت Java وGradle ويستخدم Android SDK المثبت على runner، يفك keystore مؤقتًا، يشغّل `gradle assembleRelease`، يفحص التوقيع عبر `apksigner`، ثم يرفع `legendary-clash-release-apk`. أسرار التوقيع وإعداداته موثقة في [Android CI](ANDROID_CI.md) ولا تُحفظ في المستودع.

@@ -3,7 +3,7 @@
 Workflow: `.github/workflows/android.yml`.
 
 - يعمل على push إلى `main` أو `arena/**` عند تغيير ملفات Android، ويمكن تشغيله يدويًا من Actions.
-- يثبّت Temurin JDK 17 وGradle 8.13 وAndroid SDK، ثم ينفّذ `gradle --no-daemon assembleRelease`.
+- يثبّت Temurin JDK 17 وGradle 8.13، ويستخدم Android SDK المثبت مسبقًا على runner، ثم ينفّذ `gradle --no-daemon assembleRelease`.
 - يفحص التوقيع الفعلي بـ`apksigner verify --verbose --print-certs`.
 - يرفع artifact باسم `legendary-clash-release-apk` يحتوي `legendary-clash-release.apk` لمدة 14 يومًا.
 - يفشل مبكرًا إذا كانت أسرار التوقيع أو عنوان API غير مضبوطة؛ لا يرفع APK غير موقّق.
