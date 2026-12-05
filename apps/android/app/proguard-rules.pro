@@ -1,0 +1,2 @@
+-keep class ma.legendaryclash.app.data.** { *; }
+-dontwarn okhttp3.**

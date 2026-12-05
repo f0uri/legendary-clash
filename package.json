@@ -1,0 +1,42 @@
+{
+  "name": "legendary-clash",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LEGENDARY CLASH — authoritative online fantasy card battle game",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @legendary/api",
+    "dev:web": "npm run dev --workspace @legendary/web",
+    "dev:admin": "npm run dev --workspace @legendary/admin",
+    "build": "npm run build --workspaces --if-present",
+    "test": "wrangler deploy --dry-run --outdir .test-worker --config wrangler.jsonc && vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint . --ext .ts,.tsx",
+    "db:migrate:local": "wrangler d1 migrations apply legendary-clash --local --config wrangler.jsonc",
+    "db:migrate:remote": "wrangler d1 migrations apply legendary-clash --remote --config wrangler.jsonc",
+    "bootstrap:admin": "tsx apps/api/scripts/bootstrap-admin.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
+    "@types/node": "^22.10.2",
+    "eslint": "^9.17.0",
+    "miniflare": "4.20260730.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.0"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "overrides": {
+    "sharp": "0.35.6",
+    "undici": "7.30.1",
+    "ws": "8.23.1"
+  }
+}
