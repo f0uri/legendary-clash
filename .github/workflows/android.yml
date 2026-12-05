@@ -53,6 +53,7 @@ jobs:
           if [ "$SIGNING_MODE" = "release" ]; then
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           else
+            rm -f "$KEYSTORE"
             keytool -genkeypair -noprompt -keystore "$KEYSTORE" -alias legendary-ci \
               -keyalg RSA -keysize 2048 -validity 1 \
               -storepass legendary-ci-only -keypass legendary-ci-only \
