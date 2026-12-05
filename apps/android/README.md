@@ -25,6 +25,6 @@
 
 Workflow `.github/workflows/android.yml` ينفّذ `assembleRelease` مع توقيع release، ويفحص التوقيع عبر apksigner، ويرفع artifact. اتبع [دليل Android CI](../../docs/ANDROID_CI.md) لإعداد أسرار keystore ومتغير API.
 
-لم يُترجم APK داخل بيئة Agent الحالية لأنها لا تحتوي JDK أو Android SDK. نجاح TypeScript وWorker لا يعني نجاح بناء Android؛ يجب تشغيل workflow والتحقق من artifact على جهاز.
+لم يُترجم APK محليًا داخل بيئة Agent الحالية لأنها لا تحتوي JDK أو Android SDK. تم بنجاح تشغيل `assembleRelease` وفحص التوقيع على GitHub، ورفع APK تحقق بمفتاح CI مؤقت. يبقى بناء APK الإنتاج بمفتاح المالك واختبار التثبيت على جهاز بعد إعداد الأسرار.
 
 > ملاحظة: إدارة الفرق ولوحة الإدارة متاحان على الويب. التطبيق الأصلي يعرض الفرق المحفوظة ويستخدم الفريق النشط.

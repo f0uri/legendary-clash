@@ -49,4 +49,4 @@ gradle assembleRelease \
 
 ## التحقق المحلي
 
-لم تُنفّذ ترجمة Android محليًا داخل بيئة Agent لغياب JDK وAndroid SDK. يتحقق workflow من البناء والتوقيع على runner. بعد إضافة إعدادات الإنتاج، شغّل workflow ونزّل artifact المناسب، ثم ثبّته على جهاز حقيقي للتحقق من تسجيل الدخول واتصال Worker.
+لم تُنفّذ ترجمة Android محليًا داخل بيئة Agent لغياب JDK وAndroid SDK. تم تشغيل workflow بنجاح على GitHub في run `47582906495`؛ اجتاز `assembleRelease` وفحص `apksigner`، ورفع APK تحقق بحجم 1,297,719 بايت. بعد إضافة إعدادات الإنتاج، شغّل workflow ونزّل artifact الإنتاجي، ثم ثبّته على جهاز حقيقي للتحقق من تسجيل الدخول واتصال Worker.
