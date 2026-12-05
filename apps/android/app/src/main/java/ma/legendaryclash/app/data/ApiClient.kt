@@ -70,7 +70,7 @@ class ApiClient(baseUrl: String) {
         return (0 until array.length()).map { array.getJSONObject(it) }.map { deck ->
             val cards = deck.getJSONArray("cards")
             Deck(
-                deck.getString("id"), deck.getString("nameAr"), deck.getInt("is_active") == 1,
+                deck.getString("id"), deck.getString("nameAr"), deck.getBoolean("isActive"),
                 (0 until cards.length()).map { cards.getJSONObject(it) }.map {
                     DeckCard(it.getString("cardId"), it.getBoolean("isMonster"), Card.fromJson(it.getJSONObject("card")))
                 },

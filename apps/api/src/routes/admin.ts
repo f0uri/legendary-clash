@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { CardType, CardView, Element, Rarity, SkillView } from '@legendary/contracts';
 import { CARD_TYPES, ELEMENTS, RARITIES, STATUS_EFFECTS } from '@legendary/contracts';
-import type { AppEnv } from '../types.js';
+import type { AppEnv, Env } from '../types.js';
 import { requireAdmin } from '../auth.js';
 import { AppError } from '../errors.js';
 import { all, nowIso, one, randomId, run, statement } from '../db.js';
@@ -60,6 +60,14 @@ async function logAdmin(c: Context<AppEnv>, action: string, entityType: string, 
   await audit(c.env, c.get('user').id, action, entityType, entityId, metadata, await ipHash(c));
 }
 
+async function validateSkillIds(env: Env, skillIds: string[]): Promise<void> {
+  if (new Set(skillIds).size !== skillIds.length) throw new AppError(400, 'DUPLICATE_SKILL', 'لا يمكن تكرار المهارة نفسها على البطاقة.');
+  for (const skillId of skillIds) {
+    const skill = await one<{ id: string }>(env.DB, 'SELECT id FROM skills WHERE id = ?', skillId);
+    if (!skill) throw new AppError(400, 'SKILL_NOT_FOUND', 'إحدى المهارات المختارة غير موجودة.');
+  }
+}
+
 adminRoutes.get('/admin/overview', async (c) => {
   const [players, cards, battles, revenue, recent] = await Promise.all([
     one<{ count: number }>(c.env.DB, 'SELECT COUNT(*) AS count FROM users'),
@@ -80,6 +88,7 @@ adminRoutes.get('/admin/cards', async (c) => {
 adminRoutes.post('/admin/cards', async (c) => {
   const input = cardSchema.parse(await c.req.json());
   if (input.cardType === 'monster' && input.hp <= 0) throw new AppError(400, 'INVALID_CARD', 'الوحش يجب أن يملك صحة أكبر من صفر.');
+  await validateSkillIds(c.env, input.skillIds);
   const id = randomId('card-');
   const slug = input.slug ?? `card-${id.slice(-12)}`;
   const results = await c.env.DB.batch([
@@ -98,7 +107,11 @@ adminRoutes.post('/admin/cards', async (c) => {
 adminRoutes.patch('/admin/cards/:id', async (c) => {
   const id = c.req.param('id');
   const input = cardSchema.partial().parse(await c.req.json());
-  await adminCard(id, c);
+  const existing = await adminCard(id, c);
+  if ((input.cardType ?? existing.cardType) === 'monster' && (input.hp ?? existing.hp) <= 0) {
+    throw new AppError(400, 'INVALID_CARD', 'الوحش يجب أن يملك صحة أكبر من صفر.');
+  }
+  if (input.skillIds !== undefined) await validateSkillIds(c.env, input.skillIds);
   const fields: string[] = [];
   const values: Array<string | number | null> = [];
   const mapping: Record<string, string> = {
@@ -271,6 +284,9 @@ adminRoutes.get('/admin/packs', async (c) => {
 
 adminRoutes.post('/admin/packs', async (c) => {
   const input = packSchema.parse(await c.req.json());
+  if (Object.values(input.rarityWeights).reduce((sum, value) => sum + value, 0) <= 0) {
+    throw new AppError(400, 'INVALID_PACK_WEIGHTS', 'يجب أن يكون مجموع أوزان الندرة أكبر من صفر.');
+  }
   const id = randomId('pack-');
   await run(c.env.DB, `
     INSERT INTO packs (id, pack_key, name_ar, description_ar, price_coins, price_gems, card_count, rarity_weights_json, is_active)
@@ -283,6 +299,9 @@ adminRoutes.post('/admin/packs', async (c) => {
 adminRoutes.patch('/admin/packs/:id', async (c) => {
   const id = c.req.param('id');
   const input = packSchema.partial().parse(await c.req.json());
+  if (input.rarityWeights && Object.values(input.rarityWeights).reduce((sum, value) => sum + value, 0) <= 0) {
+    throw new AppError(400, 'INVALID_PACK_WEIGHTS', 'يجب أن يكون مجموع أوزان الندرة أكبر من صفر.');
+  }
   const fields: string[] = [];
   const values: Array<string | number | null> = [];
   const mapping: Record<string, string> = { packKey: 'pack_key', nameAr: 'name_ar', descriptionAr: 'description_ar', priceCoins: 'price_coins', priceGems: 'price_gems', cardCount: 'card_count', isActive: 'is_active' };
@@ -346,6 +365,8 @@ adminRoutes.get('/admin/elements', async (c) => {
 adminRoutes.put('/admin/elements', async (c) => {
   const schema = z.object({ advantages: z.array(z.object({ from: z.enum(ELEMENTS), to: z.enum(ELEMENTS), multiplier: z.number().min(0.5).max(3) })).max(81) });
   const input = schema.parse(await c.req.json());
+  const pairs = input.advantages.map((entry) => `${entry.from}:${entry.to}`);
+  if (new Set(pairs).size !== pairs.length) throw new AppError(400, 'DUPLICATE_ELEMENT_ADVANTAGE', 'لا يمكن تكرار زوج العناصر نفسه.');
   await c.env.DB.batch([
     statement(c.env.DB, 'DELETE FROM element_advantages'),
     ...input.advantages.map((entry) => statement(c.env.DB, 'INSERT INTO element_advantages (from_element, to_element, multiplier) VALUES (?, ?, ?)', entry.from, entry.to, entry.multiplier)),

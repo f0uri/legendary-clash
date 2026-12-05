@@ -22,6 +22,7 @@ export default function DeckBuilder() {
       setCollection(collectionData.cards); setDecks(deckData.decks);
       const initial = deckData.decks.find((deck) => deck.isActive) ?? deckData.decks[0];
       if (initial) selectDeck(initial);
+      else { setSelectedId(null); setName('فريق جديد'); setCards([]); }
     } catch (caught) { setError(caught); } finally { setLoading(false); }
   }
   function selectDeck(deck: DeckView) {
@@ -75,6 +76,6 @@ export default function DeckBuilder() {
         <div className="deck-list">{decks.map((deck) => <div key={deck.id} className={`deck-list-item ${deck.isActive ? 'active' : ''}`}><div><b>{deck.nameAr}</b><small>{deck.isActive ? 'نشط' : 'غير نشط'} · {deck.cards.length} بطاقات</small></div><div><Button variant="ghost" onClick={() => selectDeck(deck)}>تعديل</Button>{!deck.isActive ? <Button variant="secondary" onClick={() => void activate(deck)}>تفعيل</Button> : null}<Button variant="danger" onClick={() => void remove(deck)}>حذف</Button></div></div>)}</div>
       </Panel>
     </div>
-    <Panel><div className="panel-heading"><div><h2>اختر من مجموعتك</h2><p>اضغط على البطاقة لإضافتها أو إزالتها.</p></div></div><div className="card-grid collection-picker">{collection.map((entry) => <CardTile key={entry.card.id} card={entry.card} quantity={entry.quantity} selected={cards.some((card) => card.cardId === entry.card.id)} onClick={() => toggle(entry.card)} />)}</div></Panel>
+    <Panel><div className="panel-heading"><div><h2>اختر من مجموعتك</h2><p>اضغط على البطاقة لإضافتها أو إزالتها. البطاقات غير المنشورة تبقى للعرض فقط.</p></div></div><div className="card-grid collection-picker">{collection.map((entry) => <CardTile key={entry.card.id} card={entry.card} quantity={entry.quantity} selected={cards.some((card) => card.cardId === entry.card.id)} onClick={() => { if (entry.card.isPublished) toggle(entry.card); else setError('هذه البطاقة مؤرشفة أو غير منشورة ولا يمكن إضافتها إلى فريق جديد.'); }} />)}</div></Panel>
   </div>;
 }

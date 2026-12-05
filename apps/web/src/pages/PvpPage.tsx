@@ -40,6 +40,10 @@ export default function PvpPage({ user, onUser }: { user: PlayerPublic; onUser: 
     try { const response = await apiRequest<RoomResponse>('/battles/pvp/join', { method: 'POST', body: { code: code.trim().toUpperCase(), deckId } }); setRoom(response); setCode(response.code); setMessage('انضممت إلى الغرفة وبدأت المعركة.'); }
     catch (caught) { setError(caught); } finally { setBusy(false); }
   }
+  function resetRoom() {
+    finishedRef.current = false;
+    setRoom(null); setCode(''); setMessage(''); setError(null);
+  }
   async function action(next: BattleAction) {
     if (!room?.battle) return;
     setBusy(true); setError(null);
@@ -50,7 +54,7 @@ export default function PvpPage({ user, onUser }: { user: PlayerPublic; onUser: 
     } catch (caught) { setError(caught); } finally { setBusy(false); }
   }
   if (loading) return <Loading />;
-  return <div className="page-stack"><PageTitle title="القتال المباشر" subtitle="أنشئ غرفة أو انضم برمز من ستة أحرف." /><ErrorBox error={error} />{message ? <SuccessBox>{message}</SuccessBox> : null}
+  return <div className="page-stack"><PageTitle title="القتال المباشر" subtitle="أنشئ غرفة أو انضم برمز من ستة أحرف." actions={room ? <Button variant="secondary" onClick={resetRoom}>غرفة جديدة</Button> : undefined} /><ErrorBox error={error} />{message ? <SuccessBox>{message}</SuccessBox> : null}
     {room?.battle ? <BattleView battle={room.battle} user={user} onAction={(next) => void action(next)} busy={busy} /> : <div className="pvp-grid"><Panel><div className="setup-sigil">♟</div><h2>إنشاء غرفة</h2><p>ستحصل على رمز لمشاركته مع لاعب آخر.</p><Field label="الفريق"><select value={deckId} onChange={(event) => setDeckId(event.target.value)}>{decks.map((deck) => <option key={deck.id} value={deck.id}>{deck.nameAr}</option>)}</select></Field><Button onClick={() => void create()} loading={busy} disabled={!deckId}>إنشاء غرفة</Button></Panel><Panel><div className="setup-sigil">⌘</div><h2>الانضمام إلى غرفة</h2><p>أدخل رمز الغرفة الذي حصلت عليه.</p><Field label="رمز الغرفة"><input dir="ltr" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} maxLength={6} placeholder="ABC234" /></Field><Button onClick={() => void join()} loading={busy} disabled={code.length !== 6 || !deckId}>انضمام</Button></Panel></div>}
     {room && !room.battle ? <Panel className="room-waiting"><span className="room-code">{room.code}</span><h2>بانتظار انضمام الخصم</h2><p>يمكنك مشاركة الرمز أعلاه. يتم تحديث الغرفة تلقائيًا.</p><Button variant="secondary" onClick={() => void refreshRoom()}>تحديث الحالة</Button></Panel> : null}
   </div>;

@@ -68,8 +68,9 @@ class GameViewModel(val api: ApiClient) : ViewModel() {
 
     fun logout() {
         viewModelScope.launch {
-            try { withContext(Dispatchers.IO) { api.logout() } } catch (_: Exception) { }
-            user = null; battle = null; screen = Screen.AUTH
+            try { withContext(Dispatchers.IO) { api.logout() } }
+            catch (exception: Exception) { error = "تعذر تسجيل الخروج من الخادم: ${exception.message}" }
+            finally { user = null; battle = null; screen = Screen.AUTH }
         }
     }
 

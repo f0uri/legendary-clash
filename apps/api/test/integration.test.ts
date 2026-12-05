@@ -24,7 +24,7 @@ beforeAll(async () => {
     durableObjects: { BATTLE_ROOMS: { className: 'BattleRoom', useSQLite: true } },
     bindings: {
       ENVIRONMENT: 'development',
-      ALLOWED_ORIGINS: 'http://localhost:5173',
+      ALLOWED_ORIGINS: 'http://localhost:5173,https://player.example',
       CARD_CACHE_TTL_SECONDS: '60',
     },
   });
@@ -84,6 +84,9 @@ describe('تكامل Cloudflare Worker', () => {
     expect(battleResponse.status, JSON.stringify(battleBody)).toBe(201);
     expect(battleBody.battle.activePlayerId).toBe(host.userId);
 
+    const duplicateBattle = await request(host, '/battles/pve', 'POST', { deckId, difficulty: 'normal' });
+    expect(duplicateBattle.status).toBe(409);
+
     const enemyHp = battleBody.battle.players[1]!.team[0]!.hp;
     const attack = await request(host, `/battles/${battleBody.battle.id}/actions`, 'POST', { action: { type: 'attack' } });
     const attackBody = await attack.json() as { battle: { players: Array<{ team: Array<{ hp: number }> }> } };
@@ -120,9 +123,29 @@ describe('تكامل Cloudflare Worker', () => {
     });
     expect(crossSite.status).toBe(403);
 
+    const allowedCrossSite = await mf.dispatchFetch('https://api.test/api/v1/auth/me', {
+      headers: { Cookie: host.cookie, Origin: 'https://player.example', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(allowedCrossSite.status).toBe(200);
+
     await db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(host.userId).run();
     const forbiddenBefore = await request(host, '/admin/overview');
     expect(forbiddenBefore.status).toBe(200);
+
+    const invalidSkill = await request(host, '/admin/cards', 'POST', {
+      nameAr: 'بطاقة مهارة غير صالحة', descriptionAr: 'اختبار التحقق من المهارات.', cardType: 'monster',
+      rarity: 'common', element: 'fire', hp: 100, atk: 10, def: 5, energyCost: 0,
+      imageAltAr: '', isPublished: false, skillIds: ['skill-does-not-exist'],
+    });
+    expect(invalidSkill.status).toBe(400);
+
+    const duplicateElements = await request(host, '/admin/elements', 'PUT', {
+      advantages: [
+        { from: 'fire', to: 'nature', multiplier: 1.25 },
+        { from: 'fire', to: 'nature', multiplier: 1.5 },
+      ],
+    });
+    expect(duplicateElements.status).toBe(400);
 
     const createCard = await request(host, '/admin/cards', 'POST', {
       nameAr: 'تنين الاختبار', nameEn: 'Test Dragon', descriptionAr: 'بطاقة اختبار تكامل.', cardType: 'monster',
@@ -157,6 +180,12 @@ describe('تكامل Cloudflare Worker', () => {
     expect(image.headers.get('content-type')).toBe('image/png');
 
     const guest = await register('guest@example.com', 'المتحدي الثاني');
+    await db.prepare('INSERT INTO user_cards (user_id, card_id, quantity) VALUES (?, ?, 1)').bind(guest.userId, cardBody.card.id).run();
+    const archived = await request(host, `/admin/cards/${cardBody.card.id}`, 'DELETE');
+    expect(archived.status).toBe(200);
+    const guestCollection = await (await request(guest, '/collection')).json() as { cards: Array<{ card: { id: string; isPublished: boolean } }> };
+    expect(guestCollection.cards.some((entry) => entry.card.id === cardBody.card.id && !entry.card.isPublished)).toBe(true);
+
     const guestDecks = await (await request(guest, '/decks')).json() as { decks: Array<{ id: string }> };
     const room = await request(host, '/battles/pvp', 'POST', { deckId });
     const roomBody = await room.json() as { code: string; status: string };
@@ -174,6 +203,16 @@ describe('تكامل Cloudflare Worker', () => {
     const pvpActionBody = await pvpAction.json() as { battle: { version: number } };
     expect(pvpAction.status, JSON.stringify(pvpActionBody)).toBe(200);
     expect(pvpActionBody.battle.version).toBeGreaterThan(1);
+
+    const configuredStarter = await request(host, '/admin/config', 'PUT', {
+      'economy.starter_coins': 555,
+      'economy.starter_gems': 12,
+    });
+    expect(configuredStarter.status).toBe(200);
+    const configuredUser = await register('configured@example.com', 'المتحدي المضبوط');
+    const configuredMe = await (await request(configuredUser, '/auth/me')).json() as { user: { coins: number; gems: number } };
+    expect(configuredMe.user.coins).toBe(555);
+    expect(configuredMe.user.gems).toBe(12);
 
     const logs = await request(host, '/admin/logs');
     const logsBody = await logs.json() as { logs: unknown[] };

@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import type { PlayerPublic } from '@legendary/contracts';
 import { apiRequest, formatNumber } from '@legendary/client';
-import { Button } from './ui';
+import { Button, ErrorBox } from './ui';
 
 const NAV = [
   { to: '/', label: 'الرئيسية', icon: '⌂', end: true },
@@ -19,10 +19,15 @@ const NAV = [
 
 export default function Layout({ user, onUser, children }: { user: PlayerPublic; onUser: (user: PlayerPublic | null) => void; children: ReactNode }) {
   const navigate = useNavigate();
+  const [logoutError, setLogoutError] = useState<unknown>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   async function logout() {
-    await apiRequest('/auth/logout', { method: 'POST', body: {} });
-    onUser(null);
-    navigate('/');
+    setLoggingOut(true); setLogoutError(null);
+    try {
+      await apiRequest('/auth/logout', { method: 'POST', body: {} });
+      onUser(null);
+      navigate('/');
+    } catch (caught) { setLogoutError(caught); } finally { setLoggingOut(false); }
   }
   return <div className="app-shell">
     <aside className="sidebar">
@@ -32,8 +37,9 @@ export default function Layout({ user, onUser, children }: { user: PlayerPublic;
     </aside>
     <div className="main-shell">
       <header className="topbar">
+        {logoutError ? <ErrorBox error={logoutError} /> : null}
         <div className="topbar-resources"><span title="العملات">◉ <b>{formatNumber(user.coins)}</b></span><span title="الجواهر">♦ <b>{formatNumber(user.gems)}</b></span><span title="التقييم">♜ <b>{formatNumber(user.pvpRating)}</b></span></div>
-        <div className="topbar-player"><div className="avatar">{user.displayNameAr.slice(0, 1)}</div><div><b>{user.displayNameAr}</b><small>المستوى {formatNumber(user.level)}</small></div><Button variant="ghost" onClick={logout}>خروج</Button></div>
+        <div className="topbar-player"><div className="avatar">{user.displayNameAr.slice(0, 1)}</div><div><b>{user.displayNameAr}</b><small>المستوى {formatNumber(user.level)}</small></div><Button variant="ghost" onClick={() => void logout()} loading={loggingOut}>خروج</Button></div>
       </header>
       <main className="content">{children}</main>
     </div>
