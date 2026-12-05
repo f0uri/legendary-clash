@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val releaseProperties = Properties().apply {
+    val file = rootProject.file("release.properties")
+    if (file.exists()) file.inputStream().use(::load)
+}
+fun releaseProperty(name: String): String? =
+    providers.gradleProperty(name).orNull ?: releaseProperties.getProperty(name)
 
 android {
     namespace = "ma.legendaryclash.app"
@@ -13,11 +22,23 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "API_BASE_URL", "\"https://api.example.com\"")
+        val apiBaseUrl = (releaseProperty("legendaryApiBaseUrl") ?: "https://api.example.com").trimEnd('/')
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+    }
+    signingConfigs {
+        if (listOf("releaseStoreFile", "releaseStorePassword", "releaseKeyAlias", "releaseKeyPassword").all { releaseProperty(it) != null }) {
+            create("release") {
+                storeFile = file(releaseProperty("releaseStoreFile")!!)
+                storePassword = releaseProperty("releaseStorePassword")
+                keyAlias = releaseProperty("releaseKeyAlias")
+                keyPassword = releaseProperty("releaseKeyPassword")
+            }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug { isMinifyEnabled = false }

@@ -50,6 +50,18 @@ export interface GameSettings {
   pveWinXp: number;
   pveLossCoins: number;
   pveLossXp: number;
+  rankedWinCoins: number;
+  rankedWinGems: number;
+  rankedWinXp: number;
+  rankedLossCoins: number;
+  rankedLossXp: number;
+  tournamentWinCoins: number;
+  tournamentWinGems: number;
+  tournamentWinXp: number;
+  tournamentLossCoins: number;
+  tournamentLossXp: number;
+  ratingWinDelta: number;
+  ratingLossDelta: number;
   dailyBaseCoins: number;
   dailyBaseGems: number;
   dailyBaseXp: number;
@@ -194,6 +206,18 @@ export async function getGameSettings(env: Env): Promise<GameSettings> {
     pveWinXp: value('rewards.pve_win_xp', 60),
     pveLossCoins: value('rewards.pve_loss_coins', 20),
     pveLossXp: value('rewards.pve_loss_xp', 20),
+    rankedWinCoins: value('rewards.ranked_win_coins', 100),
+    rankedWinGems: value('rewards.ranked_win_gems', 3),
+    rankedWinXp: value('rewards.ranked_win_xp', 70),
+    rankedLossCoins: value('rewards.ranked_loss_coins', 25),
+    rankedLossXp: value('rewards.ranked_loss_xp', 25),
+    tournamentWinCoins: value('rewards.tournament_win_coins', 120),
+    tournamentWinGems: value('rewards.tournament_win_gems', 3),
+    tournamentWinXp: value('rewards.tournament_win_xp', 80),
+    tournamentLossCoins: value('rewards.tournament_loss_coins', 30),
+    tournamentLossXp: value('rewards.tournament_loss_xp', 30),
+    ratingWinDelta: value('ranked.rating_win_delta', 25),
+    ratingLossDelta: value('ranked.rating_loss_delta', -15),
     dailyBaseCoins: value('rewards.daily_base_coins', 100),
     dailyBaseGems: value('rewards.daily_base_gems', 2),
     dailyBaseXp: value('rewards.daily_base_xp', 30),

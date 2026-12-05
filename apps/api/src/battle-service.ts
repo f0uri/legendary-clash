@@ -1,14 +1,16 @@
-import type { BattleAction, BattleState, CardView } from '@legendary/contracts';
+import type { BattleAction, BattleContext, BattleMode, BattleState, CardView } from '@legendary/contracts';
 import { createBattle, performAction, type BattleParticipantInput } from '@legendary/game-engine';
 import type { Env } from './types.js';
 import { AppError } from './errors.js';
 import { all, nowIso, one, randomId, statement } from './db.js';
 import { getAdvantages, getGameSettings, getPublishedCards, toBattleCard } from './catalog.js';
 import { checkAchievements, grantReward, updateMissionProgress } from './players.js';
+import { settleCampaignBattle } from './campaign-service.js';
 
 interface BattleRow {
   id: string;
   mode: 'pve' | 'pvp' | 'ranked';
+  game_mode: BattleMode;
   status: 'active' | 'finished' | 'abandoned';
   current_turn: number;
   active_player_id: string | null;
@@ -90,18 +92,23 @@ async function makePveOpponent(env: Env, playerLevel: number, difficulty: 'easy'
   return { id: `ai-${difficulty}`, nameAr: `خصم ${labels[difficulty]}`, monsters: snapshots, support: chosenSupport.map(toBattleCard) };
 }
 
-export async function createPveBattle(
+export type AiBattleMode = 'pve' | 'campaign' | 'training';
+
+async function createAiBattle(
   env: Env,
   userId: string,
   playerNameAr: string,
   deckId: string,
   difficulty: 'easy' | 'normal' | 'hard',
+  mode: AiBattleMode,
+  context?: BattleContext,
+  enemyLevel?: number,
 ): Promise<BattleState> {
   const active = await one<{ id: string }>(env.DB, `
     SELECT b.id FROM battles b JOIN battle_players bp ON bp.battle_id = b.id
-    WHERE bp.user_id = ? AND b.status = 'active' AND b.mode = 'pve' LIMIT 1
-  `, userId);
-  if (active) throw new AppError(409, 'ACTIVE_BATTLE_EXISTS', 'لديك معركة نشطة. أكملها قبل بدء معركة جديدة.');
+    WHERE bp.user_id = ? AND b.status = 'active' AND b.game_mode = ? LIMIT 1
+  `, userId, mode);
+  if (active) throw new AppError(409, 'ACTIVE_BATTLE_EXISTS', 'لديك معركة نشطة في هذا الوضع. أكملها قبل بدء معركة جديدة.');
   const [deck, user, settings, advantages] = await Promise.all([
     loadDeck(env, userId, deckId),
     one<{ level: number }>(env.DB, 'SELECT level FROM users WHERE id = ?', userId),
@@ -109,11 +116,12 @@ export async function createPveBattle(
     getAdvantages(env),
   ]);
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'اللاعب غير موجود.');
-  const opponent = await makePveOpponent(env, user.level, difficulty);
+  const opponent = await makePveOpponent(env, enemyLevel ?? user.level, difficulty);
   const id = randomId('battle-');
   const state = createBattle({
     id,
-    mode: 'pve',
+    mode,
+    context,
     seed: randomSeed(),
     players: [await participantFromDeck(deck, userId, playerNameAr), opponent],
     advantages,
@@ -127,13 +135,13 @@ export async function createPveBattle(
   });
   const created = await env.DB.batch([
     statement(env.DB, `
-      INSERT INTO battles (id, mode, seed, current_turn, active_player_id, state_json, version, pve_difficulty)
-      SELECT ?, 'pve', ?, ?, ?, ?, ?, ?
+      INSERT INTO battles (id, mode, game_mode, campaign_stage_id, seed, current_turn, active_player_id, state_json, version, pve_difficulty)
+      SELECT ?, 'pve', ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM battles b JOIN battle_players bp ON bp.battle_id = b.id
-        WHERE bp.user_id = ? AND b.status = 'active' AND b.mode = 'pve'
+        WHERE bp.user_id = ? AND b.status = 'active' AND b.game_mode = ?
       )
-    `, id, state.seed, state.turn, state.activePlayerId, JSON.stringify(state), state.version, difficulty, userId),
+    `, id, mode, context?.campaignStageId ?? null, state.seed, state.turn, state.activePlayerId, JSON.stringify(state), state.version, difficulty, userId, mode),
     statement(env.DB, `
       INSERT INTO battle_players (battle_id, user_id, slot, is_ai, display_name_ar, team_json)
       VALUES (?, ?, 0, 0, ?, ?)
@@ -144,14 +152,44 @@ export async function createPveBattle(
     `, id, opponent.nameAr, JSON.stringify(state.players[1].team)),
   ]);
   if (!created[0] || created[0].meta.changes !== 1) {
-    throw new AppError(409, 'ACTIVE_BATTLE_EXISTS', 'لديك معركة نشطة. أكملها قبل بدء معركة جديدة.');
+    throw new AppError(409, 'ACTIVE_BATTLE_EXISTS', 'لديك معركة نشطة في هذا الوضع. أكملها قبل بدء معركة جديدة.');
   }
   return state;
 }
 
+export async function createPveBattle(
+  env: Env,
+  userId: string,
+  playerNameAr: string,
+  deckId: string,
+  difficulty: 'easy' | 'normal' | 'hard',
+): Promise<BattleState> {
+  return createAiBattle(env, userId, playerNameAr, deckId, difficulty, 'pve');
+}
+
+export async function createTrainingBattle(
+  env: Env,
+  userId: string,
+  playerNameAr: string,
+  deckId: string,
+  difficulty: 'easy' | 'normal' | 'hard',
+): Promise<BattleState> {
+  return createAiBattle(env, userId, playerNameAr, deckId, difficulty, 'training');
+}
+
+export async function createCampaignBattle(
+  env: Env,
+  userId: string,
+  playerNameAr: string,
+  deckId: string,
+  stage: { id: string; difficulty: 'easy' | 'normal' | 'hard'; enemyLevel: number },
+): Promise<BattleState> {
+  return createAiBattle(env, userId, playerNameAr, deckId, stage.difficulty, 'campaign', { campaignStageId: stage.id }, stage.enemyLevel);
+}
+
 export async function getBattleForUser(env: Env, battleId: string, userId: string): Promise<BattleState> {
   const row = await one<BattleRow>(env.DB, `
-    SELECT b.id, b.mode, b.status, b.current_turn, b.active_player_id, b.winner_id, b.state_json, b.version
+    SELECT b.id, b.mode, b.game_mode, b.status, b.current_turn, b.active_player_id, b.winner_id, b.state_json, b.version
     FROM battles b JOIN battle_players bp ON bp.battle_id = b.id
     WHERE b.id = ? AND bp.user_id = ?
   `, battleId, userId);
@@ -207,9 +245,10 @@ function runAiTurn(initial: BattleState, advantages: Awaited<ReturnType<typeof g
 
 export async function applyPveAction(env: Env, battleId: string, userId: string, action: BattleAction): Promise<BattleState> {
   const current = await getBattleForUser(env, battleId, userId);
-  if (current.mode !== 'pve') throw new AppError(409, 'WRONG_BATTLE_MODE', 'هذه المعركة لا تستخدم وضع التحدي.');
+  if (!['pve', 'campaign', 'training'].includes(current.mode)) throw new AppError(409, 'WRONG_BATTLE_MODE', 'هذه المعركة لا تستخدم وضعًا فرديًا.');
   if (current.status === 'finished') {
-    await settlePveBattle(env, current, userId);
+    if (current.mode === 'pve') await settlePveBattle(env, current, userId);
+    if (current.mode === 'campaign') await settleCampaignBattle(env, current, userId);
     return current;
   }
   if (current.status !== 'active') return current;
@@ -242,15 +281,16 @@ export async function applyPveAction(env: Env, battleId: string, userId: string,
       INSERT INTO battle_events (battle_id, sequence, event_type, message_ar, data_json) VALUES (?, ?, ?, ?, ?)
     `, battleId, startSequence + index, event.kind, event.messageAr, JSON.stringify(event))));
   }
-  await settlePveBattle(env, state, userId);
+  if (state.mode === 'pve') await settlePveBattle(env, state, userId);
+  if (state.mode === 'campaign') await settleCampaignBattle(env, state, userId);
   return state;
 }
 
 export async function listBattles(env: Env, userId: string): Promise<Array<{
-  id: string; mode: BattleRow['mode']; status: BattleRow['status']; currentTurn: number; winnerId: string | null; createdAt: string; finishedAt: string | null;
+  id: string; mode: BattleMode; status: BattleRow['status']; currentTurn: number; winnerId: string | null; createdAt: string; finishedAt: string | null;
 }>> {
   return all(env.DB, `
-    SELECT b.id, b.mode, b.status, b.current_turn AS currentTurn, b.winner_id AS winnerId, b.created_at AS createdAt, b.finished_at AS finishedAt
+    SELECT b.id, b.game_mode AS mode, b.status, b.current_turn AS currentTurn, b.winner_id AS winnerId, b.created_at AS createdAt, b.finished_at AS finishedAt
     FROM battles b JOIN battle_players bp ON bp.battle_id = b.id
     WHERE bp.user_id = ? ORDER BY b.created_at DESC LIMIT 50
   `, userId);

@@ -5,6 +5,7 @@ import type { AppEnv } from '../types.js';
 import { requireUser } from '../auth.js';
 import { loadDeck, participantFromDeck } from '../battle-service.js';
 import { AppError } from '../errors.js';
+import { createBattleRoom } from '../room-service.js';
 
 const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('attack'), targetUid: z.string().optional() }),
@@ -14,12 +15,6 @@ const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('switch'), targetUid: z.string() }),
   z.object({ type: z.literal('end_turn') }),
 ]);
-
-function roomCode(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(6));
-  return [...bytes].map((byte) => alphabet[byte % alphabet.length]).join('');
-}
 
 function validateCode(code: string): string {
   if (!/^[A-Z2-9]{6}$/.test(code)) throw new AppError(400, 'INVALID_ROOM_CODE', 'رمز الغرفة يجب أن يتكون من ستة أحرف.');
@@ -37,13 +32,11 @@ pvpRoutes.post('/battles/pvp', async (c) => {
   const input = z.object({ deckId: z.string().min(1) }).parse(await c.req.json());
   const deck = await loadDeck(c.env, user.id, input.deckId);
   const participant = await participantFromDeck(deck, user.id, user.displayNameAr);
-  const code = roomCode();
-  const response = await (await roomStub(c, code)).fetch('https://battle-room/create', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, userId: user.id, nameAr: user.displayNameAr, participant }),
+  const room = await createBattleRoom(c.env, {
+    mode: 'pvp',
+    host: { id: user.id, nameAr: user.displayNameAr, participant },
   });
-  if (!response.ok) throw new AppError(502, 'ROOM_CREATE_FAILED', 'تعذر إنشاء غرفة القتال.');
-  return c.json(await response.json(), 201);
+  return c.json(room, 201);
 });
 
 pvpRoutes.post('/battles/pvp/join', async (c) => {

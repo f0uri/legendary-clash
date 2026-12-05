@@ -1,0 +1,52 @@
+# بناء APK موقّع عبر GitHub Actions
+
+Workflow: `.github/workflows/android.yml`.
+
+- يعمل على push إلى `main` أو `arena/**` عند تغيير ملفات Android، ويمكن تشغيله يدويًا من Actions.
+- يثبّت Temurin JDK 17 وGradle 8.13 وAndroid SDK، ثم ينفّذ `gradle --no-daemon assembleRelease`.
+- يفحص التوقيع الفعلي بـ`apksigner verify --verbose --print-certs`.
+- يرفع artifact باسم `legendary-clash-release-apk` يحتوي `legendary-clash-release.apk` لمدة 14 يومًا.
+- يفشل مبكرًا إذا كانت أسرار التوقيع أو عنوان API غير مضبوطة؛ لا يرفع APK غير موقّق.
+
+## إعدادات المستودع
+
+أنشئ keystore للإصدار مرة واحدة واحتفظ به خارج Git. مثال توليد المفتاح (لا تستخدم كلمة المرور التجريبية في الإنتاج):
+
+```bash
+keytool -genkeypair -v -keystore legendary-release.jks \
+  -alias legendary -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 legendary-release.jks > legendary-release.jks.base64
+```
+
+أضف GitHub Secrets من قيمك الحقيقية:
+
+| Secret | المحتوى |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | مخرجات base64 لملف keystore كاملًا |
+| `ANDROID_KEYSTORE_PASSWORD` | كلمة مرور keystore |
+| `ANDROID_KEY_ALIAS` | alias المفتاح، مثل `legendary` |
+| `ANDROID_KEY_PASSWORD` | كلمة مرور المفتاح |
+
+أضف Repository variable:
+
+| Variable | المحتوى |
+|---|---|
+| `ANDROID_API_BASE_URL` | عنوان Worker الحقيقي بـHTTPS، مثل `https://api.example.com` دون مسار `/api/v1` |
+
+يمرّر workflow القيم إلى Gradle عبر `ORG_GRADLE_PROJECT_*`. يقرأ `app/build.gradle.kts` خصائص التوقيع ويطبّق signing config على release فقط. يمكن أيضًا تمرير الخصائص محليًا:
+
+```bash
+cd apps/android
+gradle assembleRelease \
+  -PlegendaryApiBaseUrl=https://api.example.com \
+  -PreleaseStoreFile=/absolute/path/legendary-release.jks \
+  -PreleaseStorePassword=... \
+  -PreleaseKeyAlias=legendary \
+  -PreleaseKeyPassword=...
+```
+
+لا تضع keystore أو كلمات المرور أو `release.properties` في Git. ملف `release.properties` مدعوم محليًا لكنه غير متتبّع ويجب حمايته.
+
+## التحقق المحلي
+
+لم تُنفّذ ترجمة Android داخل بيئة Agent لغياب JDK وAndroid SDK. لذلك لا يُدّعى أن APK بُني أو اختُبر هنا. بعد إضافة الإعدادات، شغّل workflow من GitHub ونزّل artifact، ثم ثبّته على جهاز حقيقي للتحقق من تسجيل الدخول واتصال Worker.

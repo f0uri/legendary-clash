@@ -6,7 +6,7 @@ import { Button, ErrorBox } from './ui';
 
 const NAV: Array<[string, string, string]> = [
   ['/', 'نظرة عامة', '▦'], ['/cards', 'البطاقات', '▧'], ['/monsters', 'الوحوش', '♜'], ['/skills', 'المهارات', '✦'],
-  ['/players', 'اللاعبون', '♟'], ['/rewards', 'المكافآت والحزم', '◈'], ['/events', 'الأحداث', '☆'], ['/config', 'إعدادات اللعبة', '⚙'],
+  ['/players', 'اللاعبون', '♟'], ['/rewards', 'المكافآت والحزم', '◈'], ['/events', 'الأحداث', '☆'], ['/tournaments', 'البطولات', '♛'], ['/config', 'إعدادات اللعبة', '⚙'],
   ['/announcements', 'الإعلانات', '◉'], ['/updates', 'التحديثات', '≡'], ['/logs', 'السجلات', '☰'],
 ];
 export default function Layout({ user, onUser, children }: { user: PlayerPublic; onUser: (user: PlayerPublic | null) => void; children: ReactNode }) {

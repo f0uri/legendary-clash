@@ -9,6 +9,7 @@ import { all, nowIso, one, randomId, run, statement } from '../db.js';
 import { audit, ipHash } from '../security.js';
 import { getCardById, invalidateCatalog } from '../catalog.js';
 import { grantReward } from '../players.js';
+import { createTournament, listTournaments } from '../tournament-service.js';
 
 const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('/admin/*', async (c, next) => {
@@ -319,27 +320,83 @@ adminRoutes.patch('/admin/packs/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+const tournamentSchema = z.object({
+  nameAr: z.string().trim().min(2).max(80),
+  descriptionAr: z.string().trim().min(2).max(300),
+  size: z.union([z.literal(4), z.literal(8)]),
+  rewardCoins: z.number().int().min(0).max(1_000_000).default(0),
+  rewardGems: z.number().int().min(0).max(1_000_000).default(0),
+  rewardXp: z.number().int().min(0).max(1_000_000).default(0),
+});
+
+adminRoutes.get('/admin/tournaments', async (c) => c.json({ tournaments: await listTournaments(c.env) }));
+adminRoutes.post('/admin/tournaments', async (c) => {
+  const input = tournamentSchema.parse(await c.req.json());
+  const id = await createTournament(c.env, input);
+  await logAdmin(c, 'tournament.create', 'tournament', id, input);
+  return c.json({ id }, 201);
+});
+
+const eventRewardSchema = z.object({
+  nameAr: z.string().trim().min(2).max(120),
+  metric: z.enum(['ranked_wins', 'ranked_battles', 'tournament_wins', 'tournament_battles']),
+  goal: z.number().int().min(1).max(1000),
+  rewardCoins: z.number().int().min(0).max(1_000_000).default(0),
+  rewardGems: z.number().int().min(0).max(1_000_000).default(0),
+  rewardXp: z.number().int().min(0).max(1_000_000).default(0),
+});
+
 const eventSchema = z.object({
   eventKey: z.string().regex(/^[a-z0-9-]{3,80}$/), nameAr: z.string().trim().min(2).max(80),
   descriptionAr: z.string().trim().min(2).max(300), startsAt: z.string().datetime(), endsAt: z.string().datetime(),
   config: z.record(z.string(), z.unknown()).default({}), isActive: z.boolean().default(true),
+  rewards: z.array(eventRewardSchema).max(10).default([]),
 });
 
 adminRoutes.get('/admin/events', async (c) => c.json({ events: await all(c.env.DB, 'SELECT * FROM events ORDER BY starts_at DESC') }));
+adminRoutes.get('/admin/events/:id/rewards', async (c) => c.json({ rewards: await all(c.env.DB, 'SELECT * FROM event_rewards WHERE event_id = ? ORDER BY created_at', c.req.param('id')) }));
+adminRoutes.post('/admin/events/:id/rewards', async (c) => {
+  const input = eventRewardSchema.parse(await c.req.json());
+  const event = await one(c.env.DB, 'SELECT id FROM events WHERE id = ?', c.req.param('id'));
+  if (!event) throw new AppError(404, 'EVENT_NOT_FOUND', 'الحدث غير موجود.');
+  const id = randomId('event-reward-');
+  const inserted = await run(c.env.DB, `INSERT INTO event_rewards (id, event_id, name_ar, metric, goal, reward_coins, reward_gems, reward_xp, is_active)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, 1 WHERE 1 = 1 AND NOT EXISTS (
+      SELECT 1 FROM event_rewards WHERE event_id = ? AND metric = ? AND goal = ?
+    )`, id, c.req.param('id'), input.nameAr, input.metric, input.goal, input.rewardCoins, input.rewardGems, input.rewardXp, c.req.param('id'), input.metric, input.goal);
+  if (inserted.meta.changes !== 1) throw new AppError(409, 'EVENT_REWARD_EXISTS', 'توجد مكافأة بنفس المقياس والهدف في هذا الحدث.');
+  await logAdmin(c, 'event.reward.create', 'event_reward', id);
+  return c.json({ id }, 201);
+});
+adminRoutes.patch('/admin/events/:id/rewards/:rewardId', async (c) => {
+  const input = eventRewardSchema.parse(await c.req.json());
+  const duplicate = await one(c.env.DB, 'SELECT id FROM event_rewards WHERE event_id = ? AND metric = ? AND goal = ? AND id <> ?', c.req.param('id'), input.metric, input.goal, c.req.param('rewardId'));
+  if (duplicate) throw new AppError(409, 'EVENT_REWARD_EXISTS', 'توجد مكافأة بنفس المقياس والهدف في هذا الحدث.');
+  const result = await run(c.env.DB, 'UPDATE event_rewards SET name_ar = ?, metric = ?, goal = ?, reward_coins = ?, reward_gems = ?, reward_xp = ? WHERE id = ? AND event_id = ?', input.nameAr, input.metric, input.goal, input.rewardCoins, input.rewardGems, input.rewardXp, c.req.param('rewardId'), c.req.param('id'));
+  if (result.meta.changes !== 1) throw new AppError(404, 'EVENT_REWARD_NOT_FOUND', 'مكافأة الحدث غير موجودة.');
+  await logAdmin(c, 'event.reward.update', 'event_reward', c.req.param('rewardId'));
+  return c.json({ ok: true });
+});
 
 adminRoutes.post('/admin/events', async (c) => {
   const input = eventSchema.parse(await c.req.json());
   if (input.startsAt >= input.endsAt) throw new AppError(400, 'INVALID_EVENT', 'يجب أن يبدأ الحدث قبل انتهائه.');
   const id = randomId('event-');
-  await run(c.env.DB, 'INSERT INTO events (id, event_key, name_ar, description_ar, starts_at, ends_at, config_json, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    id, input.eventKey, input.nameAr, input.descriptionAr, input.startsAt, input.endsAt, JSON.stringify(input.config), input.isActive ? 1 : 0);
-  await logAdmin(c, 'event.create', 'event', id);
+  await c.env.DB.batch([
+    statement(c.env.DB, 'INSERT INTO events (id, event_key, name_ar, description_ar, starts_at, ends_at, config_json, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      id, input.eventKey, input.nameAr, input.descriptionAr, input.startsAt, input.endsAt, JSON.stringify(input.config), input.isActive ? 1 : 0),
+    ...input.rewards.map((reward) => statement(c.env.DB, `
+      INSERT INTO event_rewards (id, event_id, name_ar, metric, goal, reward_coins, reward_gems, reward_xp, is_active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `, randomId('event-reward-'), id, reward.nameAr, reward.metric, reward.goal, reward.rewardCoins, reward.rewardGems, reward.rewardXp)),
+  ]);
+  await logAdmin(c, 'event.create', 'event', id, { rewards: input.rewards.length });
   return c.json({ id }, 201);
 });
 
 adminRoutes.patch('/admin/events/:id', async (c) => {
   const id = c.req.param('id');
-  const input = eventSchema.partial().parse(await c.req.json());
+  const input = eventSchema.omit({ rewards: true }).partial().parse(await c.req.json());
   const fields: string[] = [];
   const values: Array<string | number> = [];
   const mapping: Record<string, string> = { eventKey: 'event_key', nameAr: 'name_ar', descriptionAr: 'description_ar', startsAt: 'starts_at', endsAt: 'ends_at', isActive: 'is_active' };
@@ -351,8 +408,10 @@ adminRoutes.patch('/admin/events/:id', async (c) => {
   }
   if (input.config) { fields.push('config_json = ?'); values.push(JSON.stringify(input.config)); }
   if (fields.length === 0) throw new AppError(400, 'NO_CHANGES', 'لا توجد تغييرات.');
-  const result = await run(c.env.DB, `UPDATE events SET ${fields.join(', ')}, updated_at = ? WHERE id = ?`, ...values, nowIso(), id);
-  if (result.meta.changes !== 1) throw new AppError(404, 'EVENT_NOT_FOUND', 'الحدث غير موجود.');
+  if (fields.length > 0) {
+    const result = await run(c.env.DB, `UPDATE events SET ${fields.join(', ')}, updated_at = ? WHERE id = ?`, ...values, nowIso(), id);
+    if (result.meta.changes !== 1) throw new AppError(404, 'EVENT_NOT_FOUND', 'الحدث غير موجود.');
+  }
   await logAdmin(c, 'event.update', 'event', id);
   return c.json({ ok: true });
 });
@@ -378,6 +437,9 @@ adminRoutes.put('/admin/elements', async (c) => {
 const allowedConfigKeys = new Set([
   'battle.starting_energy', 'battle.max_energy', 'battle.opening_hand_size', 'battle.max_hand_size', 'battle.critical_chance',
   'rewards.pve_win_coins', 'rewards.pve_win_gems', 'rewards.pve_win_xp', 'rewards.pve_loss_coins', 'rewards.pve_loss_xp',
+  'rewards.ranked_win_coins', 'rewards.ranked_win_gems', 'rewards.ranked_win_xp', 'rewards.ranked_loss_coins', 'rewards.ranked_loss_xp',
+  'rewards.tournament_win_coins', 'rewards.tournament_win_gems', 'rewards.tournament_win_xp', 'rewards.tournament_loss_coins', 'rewards.tournament_loss_xp',
+  'ranked.rating_win_delta', 'ranked.rating_loss_delta',
   'rewards.daily_base_coins', 'rewards.daily_base_gems', 'rewards.daily_base_xp', 'economy.starter_coins', 'economy.starter_gems',
 ]);
 
@@ -392,7 +454,8 @@ adminRoutes.put('/admin/config', async (c) => {
   for (const [key, value] of Object.entries(input)) {
     if (!allowedConfigKeys.has(key)) throw new AppError(400, 'INVALID_CONFIG_KEY', `مفتاح الإعداد غير معروف: ${key}`);
     if (key === 'battle.critical_chance' && (value < 0 || value > 1)) throw new AppError(400, 'INVALID_CONFIG_VALUE', 'نسبة الضربة الحرجة يجب أن تكون بين صفر وواحد.');
-    if (key !== 'battle.critical_chance' && (!Number.isInteger(value) || value < 0)) throw new AppError(400, 'INVALID_CONFIG_VALUE', 'قيمة الإعداد يجب أن تكون عددًا صحيحًا غير سالب.');
+    if (key === 'ranked.rating_loss_delta' && (!Number.isInteger(value) || value > 0)) throw new AppError(400, 'INVALID_CONFIG_VALUE', 'تغيير تقييم الخسارة يجب أن يكون عددًا صحيحًا سالبًا أو صفرًا.');
+    if (!['battle.critical_chance', 'ranked.rating_loss_delta'].includes(key) && (!Number.isInteger(value) || value < 0)) throw new AppError(400, 'INVALID_CONFIG_VALUE', 'قيمة الإعداد يجب أن تكون عددًا صحيحًا غير سالب.');
   }
   await c.env.DB.batch(Object.entries(input).map(([key, value]) => statement(c.env.DB, `
     INSERT INTO game_config (config_key, value_json) VALUES (?, ?)

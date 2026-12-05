@@ -16,7 +16,7 @@
 
 ## النشر
 
-1. طبّق migrations عن بعد.
+1. طبّق كل migrations عن بعد، بما فيها `0003_modes.sql` المطلوبة للأنماط التنافسية.
 2. `npx wrangler deploy --config wrangler.jsonc`
 3. انشر `apps/web/dist` و`apps/admin/dist` عبر Cloudflare Pages.
 4. اضبط `ALLOWED_ORIGINS` على نطاقات Pages الحقيقية.
@@ -28,4 +28,6 @@ Workflow يتحقق من الأنواع والاختبارات والبناء و
 
 ## Android
 
-مشروع Kotlin/Jetpack Compose موجود في `apps/android`. يحتاج البناء إلى JDK 17 وAndroid SDK على جهاز المالك. عنوان API الافتراضي قابل للضبط عبر `BuildConfig`، ولا يحتوي التطبيق على أي سر.
+مشروع Kotlin/Jetpack Compose موجود في `apps/android`. يحتاج البناء إلى JDK 17 وAndroid SDK على جهاز المالك. عنوان API يُضبط عبر Gradle property `legendaryApiBaseUrl` أو متغير المستودع `ANDROID_API_BASE_URL` في CI.
+
+Workflow `.github/workflows/android.yml` يثبّت Java وGradle وAndroid SDK، يفك keystore مؤقتًا، يشغّل `gradle assembleRelease`، يفحص التوقيع عبر `apksigner`، ثم يرفع `legendary-clash-release-apk`. أسرار التوقيع وإعداداته موثقة في [Android CI](ANDROID_CI.md) ولا تُحفظ في المستودع.

@@ -14,6 +14,11 @@ import MissionsPage from './pages/MissionsPage';
 import FriendsPage from './pages/FriendsPage';
 import RankingsPage from './pages/RankingsPage';
 import HistoryPage from './pages/HistoryPage';
+import RankedPage from './pages/RankedPage';
+import CampaignPage from './pages/CampaignPage';
+import TournamentsPage from './pages/TournamentsPage';
+import TrainingPage from './pages/TrainingPage';
+import EventsPage from './pages/EventsPage';
 import { ErrorBox } from './ui';
 
 export default function App() {
@@ -53,6 +58,11 @@ export default function App() {
         <Route path="/decks" element={<DeckBuilder />} />
         <Route path="/battle" element={<BattlePage user={user} onUser={setUser} />} />
         <Route path="/pvp" element={<PvpPage user={user} onUser={setUser} />} />
+        <Route path="/ranked" element={<RankedPage user={user} onUser={setUser} />} />
+        <Route path="/campaign" element={<CampaignPage user={user} onUser={setUser} />} />
+        <Route path="/tournaments" element={<TournamentsPage onUser={setUser} />} />
+        <Route path="/training" element={<TrainingPage user={user} />} />
+        <Route path="/events" element={<EventsPage onUser={setUser} />} />
         <Route path="/shop" element={<ShopPage user={user} onUser={setUser} />} />
         <Route path="/missions" element={<MissionsPage user={user} onUser={setUser} />} />
         <Route path="/friends" element={<FriendsPage />} />

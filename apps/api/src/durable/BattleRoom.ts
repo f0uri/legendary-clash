@@ -1,14 +1,21 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { BattleAction, BattleState } from '@legendary/contracts';
+import type { BattleAction, BattleContext, BattleState } from '@legendary/contracts';
 import { createBattle, performAction, type BattleParticipantInput } from '@legendary/game-engine';
 import type { Env } from '../types.js';
 import { getAdvantages, getGameSettings } from '../catalog.js';
 import { checkAchievements, grantReward } from '../players.js';
+import { updateEventProgress } from '../event-service.js';
+import { settleRankedBattle } from '../settlement.js';
+import { syncTournament } from '../tournament-service.js';
 import { nowIso, randomId, statement } from '../db.js';
+import type { RoomMode } from '../room-service.js';
 
 interface BattleRoomData {
   code: string;
   status: 'waiting' | 'active' | 'finished';
+  mode: RoomMode;
+  context?: BattleContext;
+  affectsRating: boolean;
   hostId: string;
   hostNameAr: string;
   host: BattleParticipantInput;
@@ -17,6 +24,17 @@ interface BattleRoomData {
   guest?: BattleParticipantInput;
   battle?: BattleState;
   createdAt: string;
+}
+
+interface RoomCreateInput {
+  code: string;
+  mode: RoomMode;
+  context?: BattleContext;
+  affectsRating?: boolean;
+  userId: string;
+  nameAr: string;
+  participant: BattleParticipantInput;
+  guest?: { userId: string; nameAr: string; participant: BattleParticipantInput };
 }
 
 function failure(status: number, code: string, messageAr: string): Response {
@@ -32,18 +50,80 @@ export class BattleRoom extends DurableObject<Env> {
     await this.ctx.storage.put('room', room);
   }
 
+  private async persistBattle(room: BattleRoomData, battle: BattleState): Promise<void> {
+    const category = room.mode === 'ranked' ? 'ranked' : 'pvp';
+    const competitive = room.mode !== 'pvp';
+    if (competitive) {
+      const conflicts = await this.env.DB.prepare(`SELECT 1 FROM battle_players bp JOIN battles b ON b.id = bp.battle_id
+        WHERE bp.user_id IN (?, ?) AND b.status = 'active' AND b.game_mode IN ('ranked', 'tournament') LIMIT 1`)
+        .bind(room.hostId, room.guestId ?? '').first();
+      if (conflicts) throw new Error('ACTIVE_BATTLE_EXISTS');
+    }
+    const values = [battle.id, category, room.mode, room.context?.tournamentMatchId ?? null, battle.seed, battle.turn,
+      battle.activePlayerId, JSON.stringify(battle), battle.version, room.code];
+    const insertBattle = competitive
+      ? statement(this.env.DB, `
+        INSERT INTO battles (id, mode, game_mode, tournament_match_id, seed, current_turn, active_player_id, state_json, version, room_code)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE 1 = 1 AND NOT EXISTS (SELECT 1 FROM battle_players bp2 JOIN battles b2 ON b2.id = bp2.battle_id
+          WHERE bp2.user_id IN (?, ?) AND b2.status = 'active' AND b2.game_mode IN ('ranked', 'tournament'))
+      `, ...values, room.hostId, room.guestId ?? '')
+      : statement(this.env.DB, `
+        INSERT INTO battles (id, mode, game_mode, tournament_match_id, seed, current_turn, active_player_id, state_json, version, room_code)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, ...values);
+    const results = await this.env.DB.batch([
+      insertBattle,
+      statement(this.env.DB, 'INSERT INTO battle_players (battle_id, user_id, slot, is_ai, display_name_ar, team_json) VALUES (?, ?, 0, 0, ?, ?)',
+        battle.id, room.hostId, room.hostNameAr, JSON.stringify(battle.players[0].team)),
+      statement(this.env.DB, 'INSERT INTO battle_players (battle_id, user_id, slot, is_ai, display_name_ar, team_json) VALUES (?, ?, 1, 0, ?, ?)',
+        battle.id, room.guestId ?? '', room.guestNameAr ?? '', JSON.stringify(battle.players[1].team)),
+    ]);
+    if (results[0]?.meta.changes !== 1) throw new Error('ACTIVE_BATTLE_EXISTS');
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/create') {
-      const input = await request.json() as { code: string; userId: string; nameAr: string; participant: BattleParticipantInput };
+      const input = await request.json() as RoomCreateInput;
       const existing = await this.room();
       if (existing) return failure(409, 'ROOM_EXISTS', 'غرفة القتال موجودة بالفعل.');
       const room: BattleRoomData = {
-        code: input.code, status: 'waiting', hostId: input.userId, hostNameAr: input.nameAr,
-        host: input.participant, createdAt: nowIso(),
+        code: input.code,
+        status: input.guest ? 'active' : 'waiting',
+        mode: input.mode,
+        context: input.context,
+        affectsRating: input.affectsRating ?? false,
+        hostId: input.userId,
+        hostNameAr: input.nameAr,
+        host: input.participant,
+        createdAt: nowIso(),
       };
+      if (input.guest) {
+        room.guestId = input.guest.userId;
+        room.guestNameAr = input.guest.nameAr;
+        room.guest = input.guest.participant;
+        const [settings, advantages] = await Promise.all([getGameSettings(this.env), getAdvantages(this.env)]);
+        const battle = createBattle({
+          id: randomId('battle-'),
+          mode: room.mode,
+          context: room.context,
+          seed: crypto.getRandomValues(new Uint32Array(1))[0] ?? Date.now(),
+          players: [room.host, room.guest],
+          advantages,
+          settings: {
+            startingEnergy: settings.startingEnergy,
+            maxEnergy: settings.maxEnergy,
+            openingHandSize: settings.openingHandSize,
+            maxHandSize: settings.maxHandSize,
+            criticalChance: settings.criticalChance,
+          },
+        });
+        room.battle = battle;
+        await this.persistBattle(room, battle);
+      }
       await this.save(room);
-      return Response.json({ code: room.code, status: room.status });
+      return Response.json({ code: room.code, status: room.status, battle: room.battle ?? null });
     }
 
     if (request.method === 'POST' && url.pathname === '/join') {
@@ -53,13 +133,19 @@ export class BattleRoom extends DurableObject<Env> {
       if (room.status !== 'waiting') return failure(409, 'ROOM_NOT_OPEN', 'الغرفة لم تعد متاحة للانضمام.');
       if (input.userId === room.hostId) return failure(400, 'ALREADY_IN_ROOM', 'أنت مضيف هذه الغرفة بالفعل.');
       const [settings, advantages] = await Promise.all([getGameSettings(this.env), getAdvantages(this.env)]);
-      const id = randomId('battle-');
-      const seed = crypto.getRandomValues(new Uint32Array(1))[0] ?? Date.now();
       const battle = createBattle({
-        id, mode: 'pvp', seed, players: [room.host, input.participant], advantages,
+        id: randomId('battle-'),
+        mode: room.mode,
+        context: room.context,
+        seed: crypto.getRandomValues(new Uint32Array(1))[0] ?? Date.now(),
+        players: [room.host, input.participant],
+        advantages,
         settings: {
-          startingEnergy: settings.startingEnergy, maxEnergy: settings.maxEnergy,
-          openingHandSize: settings.openingHandSize, maxHandSize: settings.maxHandSize, criticalChance: settings.criticalChance,
+          startingEnergy: settings.startingEnergy,
+          maxEnergy: settings.maxEnergy,
+          openingHandSize: settings.openingHandSize,
+          maxHandSize: settings.maxHandSize,
+          criticalChance: settings.criticalChance,
         },
       });
       room.guestId = input.userId;
@@ -67,16 +153,7 @@ export class BattleRoom extends DurableObject<Env> {
       room.guest = input.participant;
       room.battle = battle;
       room.status = 'active';
-      await this.env.DB.batch([
-        statement(this.env.DB, `
-          INSERT INTO battles (id, mode, seed, current_turn, active_player_id, state_json, version, room_code)
-          VALUES (?, 'pvp', ?, ?, ?, ?, ?, ?)
-        `, id, seed, battle.turn, battle.activePlayerId, JSON.stringify(battle), battle.version, room.code),
-        statement(this.env.DB, 'INSERT INTO battle_players (battle_id, user_id, slot, is_ai, display_name_ar, team_json) VALUES (?, ?, 0, 0, ?, ?)',
-          id, room.hostId, room.hostNameAr, JSON.stringify(battle.players[0].team)),
-        statement(this.env.DB, 'INSERT INTO battle_players (battle_id, user_id, slot, is_ai, display_name_ar, team_json) VALUES (?, ?, 1, 0, ?, ?)',
-          id, input.userId, input.nameAr, JSON.stringify(battle.players[1].team)),
-      ]);
+      await this.persistBattle(room, battle);
       await this.save(room);
       return Response.json({ code: room.code, status: room.status, battle });
     }
@@ -87,7 +164,10 @@ export class BattleRoom extends DurableObject<Env> {
       if (!room) return failure(404, 'ROOM_NOT_FOUND', 'غرفة القتال غير موجودة.');
       if (userId !== room.hostId && userId !== room.guestId) return failure(403, 'NOT_A_PARTICIPANT', 'لست مشاركًا في هذه الغرفة.');
       return Response.json({
-        code: room.code, status: room.status, hostNameAr: room.hostNameAr, guestNameAr: room.guestNameAr ?? null,
+        code: room.code,
+        status: room.status,
+        hostNameAr: room.hostNameAr,
+        guestNameAr: room.guestNameAr ?? null,
         battle: room.battle ?? null,
       });
     }
@@ -105,7 +185,6 @@ export class BattleRoom extends DurableObject<Env> {
       } catch (error) {
         return failure(409, error instanceof Error && 'code' in error ? String(error.code) : 'BATTLE_ACTION_ERROR', error instanceof Error ? error.message : 'إجراء القتال غير صالح.');
       }
-      room.battle = battle;
       const newEvents = battle.log.slice(previous.log.length);
       const results = await this.env.DB.batch([
         statement(this.env.DB, `
@@ -121,9 +200,12 @@ export class BattleRoom extends DurableObject<Env> {
       if (!results[0] || results[0].meta.changes !== 1) {
         return failure(409, 'BATTLE_CONFLICT', 'تغيّرت حالة المعركة. حدّث الصفحة قبل إعادة الإجراء.');
       }
+      room.battle = battle;
       if (battle.status === 'finished') {
         room.status = 'finished';
+        await this.save(room);
         await this.settle(battle, room);
+        if (room.context?.tournamentId) await syncTournament(this.env, room.context.tournamentId);
       }
       await this.save(room);
       return Response.json({ battle, code: room.code, status: room.status });
@@ -140,17 +222,31 @@ export class BattleRoom extends DurableObject<Env> {
       { id: room.guestId, won: battle.winnerId === room.guestId },
     ];
     for (const participant of participants) {
-      const reward = participant.won
-        ? { coins: settings.pveWinCoins, gems: settings.pveWinGems, xp: settings.pveWinXp }
-        : { coins: settings.pveLossCoins, gems: 0, xp: settings.pveLossXp };
-      const applied = await grantReward(this.env, participant.id, 'pvp_battle', battle.id, reward, { won: participant.won });
+      if (room.mode === 'ranked') {
+        await settleRankedBattle(this.env, battle);
+        continue;
+      }
+      const reward = room.mode === 'tournament'
+          ? participant.won
+            ? { coins: settings.tournamentWinCoins, gems: settings.tournamentWinGems, xp: settings.tournamentWinXp }
+            : { coins: settings.tournamentLossCoins, gems: 0, xp: settings.tournamentLossXp }
+          : participant.won
+            ? { coins: settings.pveWinCoins, gems: settings.pveWinGems, xp: settings.pveWinXp }
+            : { coins: settings.pveLossCoins, gems: 0, xp: settings.pveLossXp };
+      const applied = await grantReward(this.env, participant.id, `${room.mode}_battle`, battle.id, reward, { won: participant.won, mode: room.mode });
       if (applied) {
         await this.env.DB.prepare('UPDATE users SET wins = wins + ?, losses = losses + ?, updated_at = ? WHERE id = ?')
           .bind(participant.won ? 1 : 0, participant.won ? 0 : 1, nowIso(), participant.id).run();
-        const delta = participant.won ? 25 : -15;
-        await this.env.DB.prepare('UPDATE rankings SET rating = MAX(0, rating + ?), wins = wins + ?, losses = losses + ?, updated_at = ? WHERE user_id = ?')
-          .bind(delta, participant.won ? 1 : 0, participant.won ? 0 : 1, nowIso(), participant.id).run();
-        await this.env.DB.prepare('UPDATE users SET pvp_rating = (SELECT rating FROM rankings WHERE user_id = ?) WHERE id = ?').bind(participant.id, participant.id).run();
+        if (room.affectsRating) {
+          const delta = participant.won ? settings.ratingWinDelta : settings.ratingLossDelta;
+          await this.env.DB.prepare('UPDATE rankings SET rating = MAX(0, rating + ?), wins = wins + ?, losses = losses + ?, updated_at = ? WHERE user_id = ?')
+            .bind(delta, participant.won ? 1 : 0, participant.won ? 0 : 1, nowIso(), participant.id).run();
+          await this.env.DB.prepare('UPDATE users SET pvp_rating = (SELECT rating FROM rankings WHERE user_id = ?) WHERE id = ?').bind(participant.id, participant.id).run();
+        }
+        if (room.mode === 'tournament') {
+          await updateEventProgress(this.env, participant.id, 'tournament_battles', 1);
+          if (participant.won) await updateEventProgress(this.env, participant.id, 'tournament_wins', 1);
+        }
       }
       await checkAchievements(this.env, participant.id);
     }

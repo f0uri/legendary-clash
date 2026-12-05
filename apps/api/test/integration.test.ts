@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { BattleState } from '@legendary/contracts';
 
 interface Session {
   cookie: string;
@@ -31,7 +32,8 @@ beforeAll(async () => {
   db = await mf.getD1Database('DB');
   const migration = await readFile(path.resolve('migrations/0001_init.sql'), 'utf8');
   const catalog = await readFile(path.resolve('migrations/0002_catalog.sql'), 'utf8');
-  for (const sql of `${migration}\n${catalog}`.split(';').map((entry) => entry.trim()).filter(Boolean)) {
+  const modes = await readFile(path.resolve('migrations/0003_modes.sql'), 'utf8');
+  for (const sql of `${migration}\n${catalog}\n${modes}`.split(';').map((entry) => entry.trim()).filter(Boolean)) {
     await db.prepare(sql).run();
   }
 });
@@ -48,7 +50,9 @@ async function register(email: string, displayNameAr: string): Promise<Session> 
   const body = await response.json() as { user: { id: string }; csrfToken: string };
   expect(response.status, JSON.stringify(body)).toBe(201);
   const cookie = response.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ');
-  return { cookie, csrfToken: body.csrfToken, userId: body.user.id };
+  const session = { cookie, csrfToken: body.csrfToken, userId: body.user.id };
+  sessionsById.set(session.userId, session);
+  return session;
 }
 
 async function request(session: Session | null, route: string, method = 'GET', body?: unknown, extraHeaders: Record<string, string> = {}) {
@@ -60,6 +64,63 @@ async function request(session: Session | null, route: string, method = 'GET', b
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+
+async function requestJson<T>(session: Session | null, route: string, method = 'GET', body?: unknown, expected = 200): Promise<T> {
+  const response = await request(session, route, method, body);
+  const payload = await response.json() as T;
+  expect(response.status, `${route}: ${JSON.stringify(payload)}`).toBe(expected);
+  return payload;
+}
+
+async function deckFor(session: Session): Promise<string> {
+  return (await requestJson<{ decks: Array<{ id: string }> }>(session, '/decks')).decks[0]!.id;
+}
+
+async function balances(session: Session): Promise<{ coins: number; gems: number; pvpRating: number }> {
+  const { user } = await requestJson<{ user: { coins: number; gems: number; pvpRating: number } }>(session, '/auth/me');
+  return { coins: user.coins, gems: user.gems, pvpRating: user.pvpRating };
+}
+
+async function sourceGrant(userId: string, sourceType: string, sourceId: string): Promise<{ coins: number; gems: number; applied: number }> {
+  const grant = await db.prepare('SELECT coins, gems, applied FROM reward_grants WHERE user_id = ? AND source_type = ? AND source_id = ?')
+    .bind(userId, sourceType, sourceId).first<{ coins: number; gems: number; applied: number }>();
+  expect(grant).toBeTruthy();
+  return grant!;
+}
+
+async function finishWithOneHit(session: Session, battle: BattleState): Promise<BattleState> {
+  battle.players[1]!.team.forEach((unit) => { unit.hp = unit === battle.players[1]!.team[battle.players[1]!.activeIndex] ? 1 : 0; });
+  await db.prepare('UPDATE battles SET state_json = ? WHERE id = ?').bind(JSON.stringify(battle), battle.id).run();
+  const targetUid = battle.players[1]!.team[battle.players[1]!.activeIndex]!.uid;
+  const result = await requestJson<{ battle: BattleState }>(session, `/battles/${battle.id}/actions`, 'POST', { action: { type: 'attack', targetUid } });
+  expect(result.battle.status).toBe('finished');
+  expect(result.battle.winnerId).toBe(session.userId);
+  return result.battle;
+}
+
+async function playRoom(session: Session, code: string, candidates: Session[] = [session]): Promise<BattleState> {
+  for (let step = 0; step < 300; step += 1) {
+    let observer: Session | undefined;
+    let state: { battle: BattleState } | undefined;
+    for (const candidate of candidates) {
+      const response = await request(candidate, `/battles/pvp/room/${code}`);
+      if (response.status === 200) { observer = candidate; state = await response.json() as { battle: BattleState }; break; }
+      expect(response.status).toBe(403);
+    }
+    expect(observer, `participant for room ${code}`).toBeDefined();
+    state = state!;
+    if (!state.battle || state.battle.status === 'finished') {
+      expect(state.battle?.status).toBe('finished');
+      return state.battle!;
+    }
+    const actor = sessionsById.get(state.battle.activePlayerId);
+    expect(actor, `active player ${state.battle.activePlayerId}`).toBeDefined();
+    await requestJson<{ battle: BattleState }>(actor!, `/battles/pvp/room/${code}/actions`, 'POST', { action: { type: 'attack' } });
+  }
+  throw new Error(`Room ${code} did not finish within 300 actions`);
+}
+
+const sessionsById = new Map<string, Session>();
 
 describe('تكامل Cloudflare Worker', () => {
   it('ينفذ رحلة التسجيل والمجموعة وقتال PvE والمكافآت والإدارة وPvP', async () => {
@@ -213,9 +274,118 @@ describe('تكامل Cloudflare Worker', () => {
     const configuredMe = await (await request(configuredUser, '/auth/me')).json() as { user: { coins: number; gems: number } };
     expect(configuredMe.user.coins).toBe(555);
     expect(configuredMe.user.gems).toBe(12);
+    expect((await request(host, '/admin/config', 'PUT', { 'ranked.rating_loss_delta': 10 })).status).toBe(400);
+    const adminTournament = await requestJson<{ id: string }>(host, '/admin/tournaments', 'POST', {
+      nameAr: 'بطولة الإدارة', descriptionAr: 'اختبار إنشاء بطولة من اللوحة.', size: 8, rewardCoins: 800, rewardGems: 12, rewardXp: 300,
+    }, 201);
+    expect(adminTournament.id).toBeTruthy();
+    const adminEvent = await requestJson<{ id: string }>(host, '/admin/events', 'POST', {
+      eventKey: 'admin-event-test', nameAr: 'حدث الإدارة', descriptionAr: 'اختبار مكافآت الأحداث.', startsAt: '2026-01-01T00:00:00.000Z', endsAt: '2027-12-31T23:59:59.000Z', config: {}, isActive: false,
+    }, 201);
+    const adminReward = await requestJson<{ id: string }>(host, `/admin/events/${adminEvent.id}/rewards`, 'POST', {
+      nameAr: 'مكافأة اختبار', metric: 'ranked_wins', goal: 2, rewardCoins: 40, rewardGems: 1, rewardXp: 10,
+    }, 201);
+    await requestJson(host, `/admin/events/${adminEvent.id}/rewards/${adminReward.id}`, 'PATCH', {
+      nameAr: 'مكافأة معدلة', metric: 'ranked_wins', goal: 3, rewardCoins: 60, rewardGems: 2, rewardXp: 20,
+    });
+    const editedRewards = await requestJson<{ rewards: Array<{ goal: number; reward_coins: number }> }>(host, `/admin/events/${adminEvent.id}/rewards`);
+    expect(editedRewards.rewards[0]).toMatchObject({ goal: 3, reward_coins: 60 });
 
     const logs = await request(host, '/admin/logs');
     const logsBody = await logs.json() as { logs: unknown[] };
     expect(logsBody.logs.length).toBeGreaterThan(0);
+  });
+
+  it('ينفذ الحملة والتدريب وRanked والبطولات ومكافآت الأحداث ب idempotency', async () => {
+    const campaignPlayer = await register('campaign@example.com', 'بطل الحملة');
+    const campaignDeck = await deckFor(campaignPlayer);
+    const initialStages = await requestJson<{ stages: Array<{ id: string; unlocked: boolean; completed: boolean; stars: number }> }>(campaignPlayer, '/campaign/stages');
+    expect(initialStages.stages.map((stage) => stage.unlocked)).toEqual([true, false, false, false, false, false]);
+    const locked = await request(campaignPlayer, `/campaign/stages/${initialStages.stages[1]!.id}/start`, 'POST', { deckId: campaignDeck });
+    expect(locked.status).toBe(409);
+    const campaignStart = await requestJson<{ battle: BattleState }>(campaignPlayer, `/campaign/stages/${initialStages.stages[0]!.id}/start`, 'POST', { deckId: campaignDeck }, 201);
+    expect(campaignStart.battle.mode).toBe('campaign');
+    const duplicateCampaign = await request(campaignPlayer, `/campaign/stages/${initialStages.stages[0]!.id}/start`, 'POST', { deckId: campaignDeck });
+    expect(duplicateCampaign.status).toBe(409);
+    const beforeCampaign = await balances(campaignPlayer);
+    await finishWithOneHit(campaignPlayer, campaignStart.battle);
+    const afterCampaign = await balances(campaignPlayer);
+    expect(await sourceGrant(campaignPlayer.userId, 'campaign_stage', initialStages.stages[0]!.id)).toMatchObject({ coins: 120, gems: 1, applied: 1 });
+    const wonStages = await requestJson<{ stages: Array<{ unlocked: boolean; completed: boolean; stars: number }> }>(campaignPlayer, '/campaign/stages');
+    expect(wonStages.stages[0]!.completed).toBe(true);
+    expect(wonStages.stages[0]!.stars).toBe(3);
+    expect(wonStages.stages[1]!.unlocked).toBe(true);
+    await requestJson<{ battle: BattleState }>(campaignPlayer, `/battles/${campaignStart.battle.id}/actions`, 'POST', { action: { type: 'attack' } });
+    expect((await balances(campaignPlayer)).coins).toBe(afterCampaign.coins);
+    const replay = await requestJson<{ battle: BattleState }>(campaignPlayer, `/campaign/stages/${initialStages.stages[0]!.id}/start`, 'POST', { deckId: campaignDeck }, 201);
+    await finishWithOneHit(campaignPlayer, replay.battle);
+    expect((await balances(campaignPlayer)).coins).toBe(afterCampaign.coins);
+
+    const beforeTraining = await balances(campaignPlayer);
+    const training = await requestJson<{ battle: BattleState }>(campaignPlayer, '/battles/training', 'POST', { deckId: campaignDeck, difficulty: 'easy' }, 201);
+    expect(training.battle.mode).toBe('training');
+    await finishWithOneHit(campaignPlayer, training.battle);
+    expect(await balances(campaignPlayer)).toEqual(beforeTraining);
+
+    const rankedHost = await register('ranked-host@example.com', 'مصنف أول');
+    const rankedGuest = await register('ranked-guest@example.com', 'مصنف ثانٍ');
+    const hostDeck = await deckFor(rankedHost);
+    const guestDeck = await deckFor(rankedGuest);
+    const cancelled = await requestJson<{ status: string }>(rankedHost, '/battles/ranked/queue', 'POST', { deckId: hostDeck }, 202);
+    expect(cancelled.status).toBe('waiting');
+    await requestJson(rankedHost, '/battles/ranked/queue', 'DELETE');
+    expect((await requestJson<{ status: string }>(rankedHost, '/battles/ranked/queue')).status).toBe('not_queued');
+    expect((await requestJson<{ status: string }>(rankedHost, '/battles/ranked/queue', 'POST', { deckId: hostDeck }, 202)).status).toBe('waiting');
+    const rankedMatch = await requestJson<{ status: string; roomCode: string; battle: BattleState }>(rankedGuest, '/battles/ranked/queue', 'POST', { deckId: guestDeck }, 202);
+    expect(rankedMatch.status).toBe('matched');
+    expect(rankedMatch.battle.mode).toBe('ranked');
+    const beforeRanked = await Promise.all([balances(rankedHost), balances(rankedGuest)]);
+    const rankedBattle = await playRoom(rankedHost, rankedMatch.roomCode);
+    const afterRanked = await Promise.all([balances(rankedHost), balances(rankedGuest)]);
+    const winnerIndex = rankedBattle.winnerId === rankedHost.userId ? 0 : 1;
+    expect(afterRanked[0]!.pvpRating).toBe(beforeRanked[0]!.pvpRating + (winnerIndex === 0 ? 25 : -15));
+    expect(afterRanked[1]!.pvpRating).toBe(beforeRanked[1]!.pvpRating + (winnerIndex === 1 ? 25 : -15));
+    expect(await sourceGrant(rankedBattle.winnerId!, 'ranked_battle', rankedBattle.id)).toMatchObject({ coins: 100, gems: 3, applied: 1 });
+    const rankedLoser = rankedBattle.winnerId === rankedHost.userId ? rankedGuest : rankedHost;
+    expect(await sourceGrant(rankedLoser.userId, 'ranked_battle', rankedBattle.id)).toMatchObject({ coins: 25, gems: 0, applied: 1 });
+    await requestJson(rankedHost, '/battles/ranked/queue');
+    expect(await balances(rankedHost)).toEqual(afterRanked[0]);
+    const rankedRewards = await requestJson<{ rewards: Array<{ metric: string; progress: number; claimed: boolean }> }>(rankedHost, '/events/rewards');
+    expect(rankedRewards.rewards.find((reward) => reward.metric === 'ranked_battles')?.progress).toBe(1);
+    expect(rankedRewards.rewards.find((reward) => reward.metric === 'ranked_wins')?.progress).toBe(winnerIndex === 0 ? 1 : 0);
+
+    const tournamentPlayers = await Promise.all([1, 2, 3, 4].map((index) => register(`tournament-${index}@example.com`, `مشارك ${index}`)));
+    const tournament = (await requestJson<{ tournaments: Array<{ id: string }> }>(tournamentPlayers[0]!, '/tournaments')).tournaments.find((entry) => entry.id === 'tournament-founders')!;
+    for (const [index, player] of tournamentPlayers.entries()) {
+      const joined = await requestJson<{ tournament: { status: string; participantCount: number; matches: Array<{ roomCode: string }> } }>(player, `/tournaments/${tournament.id}/join`, 'POST', { deckId: await deckFor(player) }, 201);
+      expect(joined.tournament.participantCount).toBe(index + 1);
+    }
+    const full = await requestJson<{ tournament: { status: string; matches: Array<{ roomCode: string; status: string }> } }>(tournamentPlayers[0]!, `/tournaments/${tournament.id}`);
+    expect(full.tournament.status).toBe('active');
+    expect(full.tournament.matches).toHaveLength(2);
+    for (const match of full.tournament.matches) await playRoom(tournamentPlayers[0]!, match.roomCode!, tournamentPlayers);
+    const semifinals = await requestJson<{ tournament: { matches: Array<{ round: number; status: string; roomCode: string }> } }>(tournamentPlayers[0]!, `/tournaments/${tournament.id}/sync`, 'POST', {});
+    expect(semifinals.tournament.matches.filter((match) => match.round === 0).every((match) => match.status === 'finished')).toBe(true);
+    const final = semifinals.tournament.matches.find((match) => match.round === 1)!;
+    expect(final.status).toBe('active');
+    const finalBattle = await playRoom(tournamentPlayers[0]!, final.roomCode!, tournamentPlayers);
+    const beforeChampion = await balances(sessionsById.get(finalBattle.winnerId!)!);
+    const completed = await requestJson<{ tournament: { status: string; championUserId: string; matches: Array<{ status: string }> } }>(tournamentPlayers[0]!, `/tournaments/${tournament.id}`);
+    expect(completed.tournament.status).toBe('finished');
+    expect(completed.tournament.championUserId).toBe(finalBattle.winnerId);
+    const champion = sessionsById.get(finalBattle.winnerId!)!;
+    expect(await sourceGrant(champion.userId, 'tournament', tournament.id)).toMatchObject({ coins: 500, gems: 10, applied: 1 });
+    await requestJson(tournamentPlayers[0]!, `/tournaments/${tournament.id}/sync`, 'POST', {});
+    expect((await balances(champion)).coins).toBe(beforeChampion.coins);
+
+    const eventRewards = await requestJson<{ rewards: Array<{ id: string; metric: string; progress: number }> }>(champion, '/events/rewards');
+    const tournamentReward = eventRewards.rewards.find((reward) => reward.metric === 'tournament_wins')!;
+    expect(tournamentReward.progress).toBe(1);
+    await requestJson(champion, `/events/rewards/${tournamentReward.id}/claim`, 'POST', {});
+    expect(await sourceGrant(champion.userId, 'event_reward', tournamentReward.id)).toMatchObject({ coins: 300, gems: 5, applied: 1 });
+    const afterClaim = await balances(champion);
+    const duplicateClaim = await request(champion, `/events/rewards/${tournamentReward.id}/claim`, 'POST', {});
+    expect(duplicateClaim.status).toBe(409);
+    expect(await balances(champion)).toEqual(afterClaim);
   });
 });

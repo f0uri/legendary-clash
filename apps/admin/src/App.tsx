@@ -9,6 +9,7 @@ import SkillsPage from './pages/SkillsPage';
 import PlayersPage from './pages/PlayersPage';
 import RewardsPage from './pages/RewardsPage';
 import EventsPage from './pages/EventsPage';
+import TournamentsPage from './pages/TournamentsPage';
 import ConfigPage from './pages/ConfigPage';
 import AnnouncementsPage from './pages/AnnouncementsPage';
 import UpdatesPage from './pages/UpdatesPage';
@@ -38,6 +39,7 @@ export default function App() {
     <Route path="/players" element={<PlayersPage />} />
     <Route path="/rewards" element={<RewardsPage />} />
     <Route path="/events" element={<EventsPage />} />
+    <Route path="/tournaments" element={<TournamentsPage />} />
     <Route path="/config" element={<ConfigPage />} />
     <Route path="/announcements" element={<AnnouncementsPage />} />
     <Route path="/updates" element={<UpdatesPage />} />

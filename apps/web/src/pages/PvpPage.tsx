@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type { BattleAction, BattleState, DeckView, PlayerPublic } from '@legendary/contracts';
 import { apiRequest } from '@legendary/client';
 import BattleView from '../BattleView';
@@ -7,9 +8,10 @@ import { Button, ErrorBox, Field, Loading, PageTitle, Panel, SuccessBox } from '
 interface RoomResponse { code: string; status: 'waiting' | 'active' | 'finished'; hostNameAr?: string; guestNameAr?: string | null; battle?: BattleState | null }
 
 export default function PvpPage({ user, onUser }: { user: PlayerPublic; onUser: (user: PlayerPublic) => void }) {
+  const [searchParams] = useSearchParams();
   const [decks, setDecks] = useState<DeckView[]>([]);
   const [deckId, setDeckId] = useState('');
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(searchParams.get('code')?.toUpperCase() ?? '');
   const [room, setRoom] = useState<RoomResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -20,10 +22,15 @@ export default function PvpPage({ user, onUser }: { user: PlayerPublic; onUser: 
   useEffect(() => { void apiRequest<{ decks: DeckView[] }>('/decks').then((data) => { setDecks(data.decks); setDeckId((data.decks.find((deck) => deck.isActive) ?? data.decks[0])?.id ?? ''); }).catch(setError).finally(() => setLoading(false)); }, []);
   const refreshRoom = useCallback(async () => {
     if (!code) return;
-    try { setRoom(await apiRequest<RoomResponse>(`/battles/pvp/room/${code}`)); } catch (caught) { setError(caught); }
-  }, [code]);
+    try {
+      const next = await apiRequest<RoomResponse>(`/battles/pvp/room/${code}`);
+      setRoom(next);
+      if (next.battle?.status === 'finished' && !finishedRef.current) { finishedRef.current = true; onUser((await apiRequest<{ user: PlayerPublic }>('/auth/me')).user); }
+    } catch (caught) { setError(caught); }
+  }, [code, onUser]);
   useEffect(() => {
     if (!code) return;
+    void refreshRoom();
     const timer = window.setInterval(() => void refreshRoom(), 2000);
     return () => window.clearInterval(timer);
   }, [code, refreshRoom]);

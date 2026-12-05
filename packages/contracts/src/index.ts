@@ -10,8 +10,14 @@ export type CardType = (typeof CARD_TYPES)[number];
 export const STATUS_EFFECTS = ['burn', 'poison', 'freeze', 'stun', 'weaken', 'shield', 'regeneration', 'strengthen', 'fortify'] as const;
 export type StatusEffect = (typeof STATUS_EFFECTS)[number];
 
-export const BATTLE_MODES = ['pve', 'pvp', 'ranked'] as const;
+export const BATTLE_MODES = ['pve', 'pvp', 'ranked', 'campaign', 'tournament', 'training'] as const;
 export type BattleMode = (typeof BATTLE_MODES)[number];
+
+export interface BattleContext {
+  campaignStageId?: string;
+  tournamentId?: string;
+  tournamentMatchId?: string;
+}
 
 export interface SkillView {
   id: string;
@@ -161,6 +167,7 @@ export interface BattlePlayerState {
 export interface BattleState {
   id: string;
   mode: BattleMode;
+  context?: BattleContext;
   status: 'active' | 'finished';
   seed: number;
   rngState: number;
@@ -237,6 +244,82 @@ export interface ShopOfferView {
   priceAmount: number;
   stock: number | null;
   isActive: boolean;
+}
+
+export interface CampaignStageView {
+  id: string;
+  key: string;
+  nameAr: string;
+  descriptionAr: string;
+  ordinal: number;
+  difficulty: 'easy' | 'normal' | 'hard';
+  enemyLevel: number;
+  rewardCoins: number;
+  rewardGems: number;
+  rewardXp: number;
+  unlocked: boolean;
+  completed: boolean;
+  stars: number;
+  bestTurns: number | null;
+}
+
+export interface RankedQueueView {
+  status: 'not_queued' | 'waiting' | 'matched';
+  rating: number;
+  roomCode?: string;
+  battle?: BattleState;
+}
+
+export interface TournamentParticipantView {
+  userId: string;
+  displayNameAr: string;
+  seed: number;
+  status: 'joined' | 'eliminated' | 'champion';
+}
+
+export interface TournamentMatchView {
+  id: string;
+  round: number;
+  slot: number;
+  player1Id: string;
+  player2Id: string;
+  player1NameAr: string;
+  player2NameAr: string;
+  winnerId: string | null;
+  battleId: string | null;
+  roomCode: string | null;
+  status: 'pending' | 'active' | 'finished';
+}
+
+export interface TournamentView {
+  id: string;
+  nameAr: string;
+  descriptionAr: string;
+  size: number;
+  status: 'open' | 'active' | 'finished';
+  rewardCoins: number;
+  rewardGems: number;
+  rewardXp: number;
+  championUserId: string | null;
+  participantCount: number;
+  joined: boolean;
+  participants: TournamentParticipantView[];
+  matches: TournamentMatchView[];
+}
+
+export interface EventRewardView {
+  id: string;
+  eventId: string;
+  eventNameAr: string;
+  nameAr: string;
+  metric: 'ranked_wins' | 'ranked_battles' | 'tournament_wins' | 'tournament_battles';
+  goal: number;
+  progress: number;
+  rewardCoins: number;
+  rewardGems: number;
+  rewardXp: number;
+  completed: boolean;
+  claimed: boolean;
 }
 
 export const ELEMENT_NAMES_AR: Record<Element, string> = {

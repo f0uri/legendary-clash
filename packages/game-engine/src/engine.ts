@@ -1,6 +1,7 @@
 import type {
   BattleAction,
   BattleCardSnapshot,
+  BattleContext,
   BattleLogEntry,
   BattleMode,
   BattlePlayerState,
@@ -26,6 +27,7 @@ export interface BattleParticipantInput {
 export interface CreateBattleInput {
   id: string;
   mode: BattleMode;
+  context?: BattleContext;
   seed: number;
   players: [BattleParticipantInput, BattleParticipantInput];
   advantages?: ElementAdvantage[];
@@ -125,6 +127,7 @@ export function createBattle(input: CreateBattleInput): BattleState {
   const state: BattleState = {
     id: input.id,
     mode: input.mode,
+    context: input.context,
     status: 'active',
     seed: input.seed >>> 0,
     rngState: secondRng,

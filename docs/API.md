@@ -29,6 +29,28 @@
 - `GET /battles?scope=mine`
 - `POST /battles/pvp` — إنشاء غرفة عبر Durable Object
 - `POST /battles/pvp/join` — `code,deckId`
+- `GET /battles/pvp/room/:code` — حالة الغرفة للمشاركين
+- `POST /battles/pvp/room/:code/actions` — إجراء موثّق من الخادم
+
+## الحملة والتدريب
+- `GET /campaign/stages` — المراحل والفتح والنجوم وأفضل عدد أدوار
+- `POST /campaign/stages/:id/start` — `deckId`؛ يرفض المرحلة المقفلة أو معركة حملة نشطة
+- `POST /battles/training` — `deckId,difficulty`؛ بلا مكافآت أو تغيير إحصاءات
+
+## Ranked
+- `POST /battles/ranked/queue` — `deckId`؛ يعيد `waiting` أو `matched` مع الغرفة
+- `GET /battles/ranked/queue` — حالة المطابقة أو المعركة الحالية
+- `DELETE /battles/ranked/queue` — إلغاء الانتظار فقط
+- المطابقة تختار أقرب تقييم، وتدعم الغرفة والقتال والتقييم عبر Durable Object
+
+## البطولات
+- `GET /tournaments` و`GET /tournaments/:id`
+- `POST /tournaments/:id/join` — `deckId`
+- `POST /tournaments/:id/sync` — مزامنة النتائج وبدء الجولة التالية؛ للمشاركين أو admin
+
+## الأحداث التنافسية
+- `GET /events/rewards` — المكافآت النشطة وتقدم اللاعب
+- `POST /events/rewards/:id/claim` — استلام واحد بعد إكمال الهدف؛ التكرار يعيد `409`
 
 ## التقدم والاقتصاد
 - `GET /progress`
@@ -54,6 +76,8 @@
 - `GET|POST /admin/rewards/grant`، `GET /admin/rewards/grants`
 - `GET|POST|PATCH /admin/packs`
 - `GET|POST|PATCH /admin/events`
+- `GET|POST /admin/events/:id/rewards`، `PATCH /admin/events/:id/rewards/:rewardId`
+- `GET|POST /admin/tournaments`
 - `GET|PUT /admin/config`
 - `GET|PUT /admin/elements`
 - `GET|POST|PATCH /admin/announcements`

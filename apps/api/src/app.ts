@@ -13,6 +13,7 @@ import { pvpRoutes } from './routes/pvp.js';
 import { progressionRoutes } from './routes/progression.js';
 import { adminRoutes } from './routes/admin.js';
 import { imageRoutes } from './routes/images.js';
+import { modeRoutes } from './routes/modes.js';
 
 export function createApp(env: Env): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -42,6 +43,7 @@ export function createApp(env: Env): Hono<AppEnv> {
   app.route('/api/v1', progressionRoutes);
   app.route('/api/v1', adminRoutes);
   app.route('/api/v1', imageRoutes);
+  app.route('/api/v1', modeRoutes);
 
   app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', messageAr: 'المسار غير موجود.' } }, 404));
   app.onError((error, c) => errorResponse(error, c.get('requestId') ?? 'unknown'));

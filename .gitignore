@@ -13,6 +13,9 @@ coverage/
 !.env.example
 apps/android/.gradle/
 apps/android/local.properties
+apps/android/release.properties
+*.jks
+*.keystore
 apps/android/app/build/
 apps/android/build/
 .idea/
