@@ -116,7 +116,9 @@ jobs:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           APK="$RUNNER_TEMP/legendary-clash-$SIGNING_MODE.apk"
+          RELEASE_APK="$RUNNER_TEMP/LEGENDARY-CLASH.apk"
           test -s "$APK"
+          cp "$APK" "$RELEASE_APK"
           if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Updating existing v0.1.0 release"
           else
@@ -124,7 +126,7 @@ jobs:
               --title "LEGENDARY CLASH v0.1.0" \
               --notes "Android APK release. Signing mode: $SIGNING_MODE."
           fi
-          gh release upload v0.1.0 "$APK#LEGENDARY-CLASH.apk" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload v0.1.0 "$RELEASE_APK" --clobber --repo "$GITHUB_REPOSITORY"
       - name: Upload installable APK artifact
         uses: actions/upload-artifact@v4
         with:
